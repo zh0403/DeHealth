@@ -480,17 +480,23 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
     }
   };
 
+  const evaluationNowMs = Math.max(nowMs, latestWeightEntry?.timestampMs ?? 0);
+
   const reviewDue = useMemo<boolean>(() => {
-    return isCycleBiWeeklyReviewDue(effectiveCycle, nowMs);
-  }, [effectiveCycle, nowMs]);
+    return isCycleBiWeeklyReviewDue(effectiveCycle, evaluationNowMs);
+  }, [effectiveCycle, evaluationNowMs]);
 
   const rollingAvgWeight = useMemo<number | null>(() => {
-    return computeRollingWeightAverage(effectiveWeightLogs, nowMs);
-  }, [effectiveWeightLogs, nowMs]);
+    return computeRollingWeightAverage(effectiveWeightLogs, evaluationNowMs);
+  }, [effectiveWeightLogs, evaluationNowMs]);
 
   const adaptationProjection = useMemo<WeighInAdaptationProjection>(() => {
-    return evaluateWeighInAdaptation(effectiveCycle, effectiveWeightLogs, nowMs);
-  }, [effectiveCycle, effectiveWeightLogs, nowMs]);
+    return evaluateWeighInAdaptation(
+      effectiveCycle,
+      effectiveWeightLogs,
+      evaluationNowMs
+    );
+  }, [effectiveCycle, effectiveWeightLogs, evaluationNowMs]);
 
   const cadenceDays = useMemo<readonly CadenceDayPill[]>(() => {
     return buildSevenDayCadence(effectiveCycle, nowMs, proofSignedMap);
@@ -501,7 +507,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
       effectiveCycle,
       effectiveWeightLogs,
       adherencePct,
-      nowMs
+      evaluationNowMs
     );
     if (!reviewDue) {
       return baseReview;
@@ -520,7 +526,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
     effectiveCycle,
     effectiveWeightLogs,
     adherencePct,
-    nowMs,
+    evaluationNowMs,
     reviewDue,
     adaptationProjection,
     latestWeightKg
@@ -540,11 +546,13 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
     if (isSubmittingWeightRef.current || isSubmittingWeight) {
       return;
     }
+    const entryTimestampMs =
+      currentTimestampMs !== undefined ? currentTimestampMs : Date.now();
     const result = validateWeightLogInput(
       weightInputStr,
       bodyFatInputStr,
       weightNoteStr,
-      nowMs
+      entryTimestampMs
     );
 
     if (!result.isValid || !result.entry) {
@@ -571,7 +579,11 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         entry
       ].sort((a, b) => a.timestampMs - b.timestampMs);
       setLocalWeightLogs(nextLogs);
-      const nextAvg = computeRollingWeightAverage(nextLogs, nowMs) ?? entry.weightKg;
+      const nextAvg =
+        computeRollingWeightAverage(
+          nextLogs,
+          Math.max(evaluationNowMs, entry.timestampMs)
+        ) ?? entry.weightKg;
       setWeightFeedback(
         `Saved weigh-in: ${entry.weightKg} kg (7-day rolling avg: ${nextAvg} kg • today's targets & logged progress unchanged)`
       );

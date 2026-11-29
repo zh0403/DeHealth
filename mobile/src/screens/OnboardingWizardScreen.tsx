@@ -182,6 +182,7 @@ export interface OnboardingWizardScreenProps {
   ) => void | Promise<void>;
   readonly initialBiometrics?: UserBiometrics | null;
   readonly onError?: (error: unknown) => void;
+  readonly onSignOut?: () => void | Promise<void>;
   /** Optional storage injection for testing and isolation */
   readonly storage?: {
     readonly saveUserBiometrics: (biometrics: UserBiometrics) => Promise<void>;
@@ -198,6 +199,7 @@ export const OnboardingWizardScreen: React.FC<OnboardingWizardScreenProps> = ({
   onOnboardingComplete,
   initialBiometrics,
   onError,
+  onSignOut,
   storage
 }) => {
   const [currentStep, setCurrentStep] = useState<WizardStep>(1);
@@ -336,15 +338,12 @@ export const OnboardingWizardScreen: React.FC<OnboardingWizardScreenProps> = ({
 
   /**
    * Next step action handler with per-step validation.
+   * Step 1: Biological Parameters (validated before advancing).
+   * Step 2: Primary Focus / Fitness Goal.
+   * Step 3: Training Schedule & Nutrition -> Plan Preview.
    */
   const handleNext = (): void => {
     if (currentStep === 1) {
-      setValidationError(null);
-      setCurrentStep(2);
-      return;
-    }
-
-    if (currentStep === 2) {
       const validation = validateOnboardingInputs({
         goal,
         gender,
@@ -358,6 +357,12 @@ export const OnboardingWizardScreen: React.FC<OnboardingWizardScreenProps> = ({
         setValidationError(validation.error);
         return;
       }
+      setValidationError(null);
+      setCurrentStep(2);
+      return;
+    }
+
+    if (currentStep === 2) {
       setValidationError(null);
       setCurrentStep(3);
       return;
@@ -384,14 +389,32 @@ export const OnboardingWizardScreen: React.FC<OnboardingWizardScreenProps> = ({
       <View style={styles.header}>
         <View style={styles.headerTextGroup}>
           <Text testID="wizard-step-title" style={styles.title}>
-            {currentStep === 1 && "Select Your Fitness Goal"}
-            {currentStep === 2 && "Enter Your Biometrics"}
+            {currentStep === 1 && "Enter Your Biometrics"}
+            {currentStep === 2 && "Select Your Fitness Goal"}
             {currentStep === 3 && "Training Schedule & Nutrition"}
           </Text>
           <Text testID="wizard-step-indicator" style={styles.stepSubtitle}>
             Step {currentStep} of 3
           </Text>
         </View>
+        {onSignOut ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Back to Sign In"
+            testID="onboarding-back-to-signin-button"
+            disabled={isSubmitting}
+            style={({ pressed }) => [
+              styles.backToSignInBtn,
+              isSubmitting ? styles.backToSignInBtnDisabled : null,
+              pressed ? styles.backToSignInBtnPressed : null
+            ]}
+            onPress={() => {
+              void onSignOut();
+            }}
+          >
+            <Text style={styles.backToSignInBtnText}>Back to Sign In</Text>
+          </Pressable>
+        ) : null}
       </View>
 
       {/* Progress Dots */}
@@ -425,70 +448,9 @@ export const OnboardingWizardScreen: React.FC<OnboardingWizardScreenProps> = ({
         </View>
       ) : null}
 
-      {/* Step 1: Goal Selection */}
+      {/* Step 1: Biometrics Form */}
       {currentStep === 1 ? (
-        <View testID="step-1-goals" style={styles.stepContainer}>
-          <Text style={styles.sectionHeading}>What is your primary focus?</Text>
-
-          <Pressable
-            testID="goal-cut"
-            onPress={() => setGoal("cut")}
-            style={({ pressed }) => [
-              styles.optionCard,
-              goal === "cut" ? styles.optionCardActive : null,
-              pressed ? styles.buttonPressed : null
-            ]}
-          >
-            <View style={styles.optionHeader}>
-              <Text style={styles.optionEmoji}>🔥</Text>
-              <Text style={styles.optionTitle}>Fat Loss / Cut</Text>
-            </View>
-            <Text style={styles.optionDescription}>
-              Caloric deficit (-500 kcal/day) with high-protein target to maximize fat loss while preserving lean muscle mass.
-            </Text>
-          </Pressable>
-
-          <Pressable
-            testID="goal-maintain"
-            onPress={() => setGoal("maintain")}
-            style={({ pressed }) => [
-              styles.optionCard,
-              goal === "maintain" ? styles.optionCardActive : null,
-              pressed ? styles.buttonPressed : null
-            ]}
-          >
-            <View style={styles.optionHeader}>
-              <Text style={styles.optionEmoji}>⚖️</Text>
-              <Text style={styles.optionTitle}>Maintenance</Text>
-            </View>
-            <Text style={styles.optionDescription}>
-              Caloric equilibrium with balanced macronutrients to sustain current weight, athletic conditioning, and performance.
-            </Text>
-          </Pressable>
-
-          <Pressable
-            testID="goal-bulk"
-            onPress={() => setGoal("bulk")}
-            style={({ pressed }) => [
-              styles.optionCard,
-              goal === "bulk" ? styles.optionCardActive : null,
-              pressed ? styles.buttonPressed : null
-            ]}
-          >
-            <View style={styles.optionHeader}>
-              <Text style={styles.optionEmoji}>💪</Text>
-              <Text style={styles.optionTitle}>Muscle Gain / Bulk</Text>
-            </View>
-            <Text style={styles.optionDescription}>
-              Caloric surplus (+350 kcal/day) designed to support hypertrophy, strength progression, and muscular recovery.
-            </Text>
-          </Pressable>
-        </View>
-      ) : null}
-
-      {/* Step 2: Biometrics Form */}
-      {currentStep === 2 ? (
-        <View testID="step-2-biometrics" style={styles.stepContainer}>
+        <View testID="step-1-biometrics" style={styles.stepContainer}>
           <Text style={styles.sectionHeading}>Biological Parameters</Text>
 
           {/* Gender Selector */}
@@ -564,6 +526,67 @@ export const OnboardingWizardScreen: React.FC<OnboardingWizardScreenProps> = ({
             placeholderTextColor="#64748B"
             style={styles.textInput}
           />
+        </View>
+      ) : null}
+
+      {/* Step 2: Goal Selection */}
+      {currentStep === 2 ? (
+        <View testID="step-2-goals" style={styles.stepContainer}>
+          <Text style={styles.sectionHeading}>What is your primary focus?</Text>
+
+          <Pressable
+            testID="goal-cut"
+            onPress={() => setGoal("cut")}
+            style={({ pressed }) => [
+              styles.optionCard,
+              goal === "cut" ? styles.optionCardActive : null,
+              pressed ? styles.buttonPressed : null
+            ]}
+          >
+            <View style={styles.optionHeader}>
+              <Text style={styles.optionEmoji}>🔥</Text>
+              <Text style={styles.optionTitle}>Fat Loss / Cut</Text>
+            </View>
+            <Text style={styles.optionDescription}>
+              Caloric deficit (-500 kcal/day) with high-protein target to maximize fat loss while preserving lean muscle mass.
+            </Text>
+          </Pressable>
+
+          <Pressable
+            testID="goal-maintain"
+            onPress={() => setGoal("maintain")}
+            style={({ pressed }) => [
+              styles.optionCard,
+              goal === "maintain" ? styles.optionCardActive : null,
+              pressed ? styles.buttonPressed : null
+            ]}
+          >
+            <View style={styles.optionHeader}>
+              <Text style={styles.optionEmoji}>⚖️</Text>
+              <Text style={styles.optionTitle}>Maintenance</Text>
+            </View>
+            <Text style={styles.optionDescription}>
+              Caloric equilibrium with balanced macronutrients to sustain current weight, athletic conditioning, and performance.
+            </Text>
+          </Pressable>
+
+          <Pressable
+            testID="goal-bulk"
+            onPress={() => setGoal("bulk")}
+            style={({ pressed }) => [
+              styles.optionCard,
+              goal === "bulk" ? styles.optionCardActive : null,
+              pressed ? styles.buttonPressed : null
+            ]}
+          >
+            <View style={styles.optionHeader}>
+              <Text style={styles.optionEmoji}>💪</Text>
+              <Text style={styles.optionTitle}>Muscle Gain / Bulk</Text>
+            </View>
+            <Text style={styles.optionDescription}>
+              Caloric surplus (+350 kcal/day) designed to support hypertrophy, strength progression, and muscular recovery.
+            </Text>
+          </Pressable>
         </View>
       ) : null}
 
@@ -731,6 +754,27 @@ const styles = StyleSheet.create({
   headerTextGroup: {
     flex: 1,
     marginRight: 12
+  },
+  backToSignInBtn: {
+    borderWidth: 1,
+    borderColor: "#334155",
+    backgroundColor: "#0F172A",
+    borderRadius: 10,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    alignItems: "center",
+    justifyContent: "center"
+  },
+  backToSignInBtnPressed: {
+    opacity: 0.78
+  },
+  backToSignInBtnDisabled: {
+    opacity: 0.5
+  },
+  backToSignInBtnText: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: "#CBD5E1"
   },
   title: {
     fontSize: 22,

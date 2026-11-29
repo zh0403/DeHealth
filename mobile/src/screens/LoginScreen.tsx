@@ -3,16 +3,6 @@ import React, { useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { WalletConnectQrModal } from "../components/WalletConnectQrModal";
 
-const ZERO_ADDRESS_REGEX = /^0x0{40}$/i;
-
-function formatShortAddress(address: string): string {
-  const trimmed = address.trim();
-  if (trimmed.length >= 10) {
-    return `${trimmed.slice(0, 6)}\u2026${trimmed.slice(-4)}`;
-  }
-  return trimmed;
-}
-
 function toErrorMessage(error: unknown): string {
   if (error instanceof Error && error.message.trim().length > 0) {
     return error.message.trim();
@@ -37,11 +27,9 @@ function toErrorMessage(error: unknown): string {
 
 export interface LoginScreenProps {
   readonly onSignInWithGoogle: () => Promise<void> | void;
-  readonly onSignInWithMetaMask: () => Promise<void> | void;
   readonly onSignInWithWalletConnect: (
     onDisplayUri?: (uri: string) => void
   ) => Promise<void> | void;
-  readonly onStartLocalSession?: () => Promise<void> | void;
   readonly isSupabaseConfigured?: boolean;
   readonly isWalletConnectConfigured?: boolean;
   readonly existingWalletAddress?: Address | null;
@@ -50,16 +38,13 @@ export interface LoginScreenProps {
   readonly onError?: (error: unknown) => void;
 }
 
-type PendingAuthMethod = "google" | "metamask" | "walletconnect" | "local" | null;
+type PendingAuthMethod = "google" | "walletconnect" | null;
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({
   onSignInWithGoogle,
-  onSignInWithMetaMask,
   onSignInWithWalletConnect,
-  onStartLocalSession,
   isSupabaseConfigured = false,
   isWalletConnectConfigured = false,
-  existingWalletAddress = null,
   walletConnectUri = null,
   onCancelWalletConnect,
   onError
@@ -69,11 +54,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const isSubmittingRef = useRef<boolean>(false);
   const [inlineError, setInlineError] = useState<string | null>(null);
   const [activePairingUri, setActivePairingUri] = useState<string | null>(null);
-
-  const hasExistingWallet =
-    typeof existingWalletAddress === "string" &&
-    existingWalletAddress.trim().length > 0 &&
-    !ZERO_ADDRESS_REGEX.test(existingWalletAddress.trim());
 
   const runAuthSubmission = async (
     method: Exclude<PendingAuthMethod, null>,
@@ -104,16 +84,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     void runAuthSubmission("google", onSignInWithGoogle);
   };
 
-  const handleLocalSignIn = (): void => {
-    if (onStartLocalSession) {
-      void runAuthSubmission("local", onStartLocalSession);
-    }
-  };
-
-  const handleMetaMaskSignIn = (): void => {
-    void runAuthSubmission("metamask", onSignInWithMetaMask);
-  };
-
   const handleWalletConnectSignIn = (): void => {
     void runAuthSubmission("walletconnect", () =>
       onSignInWithWalletConnect((uri: string) => {
@@ -128,13 +98,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   };
 
   const effectivePairingUri = walletConnectUri ?? activePairingUri;
-
-  const googleButtonLabel = isSupabaseConfigured
-    ? "Sign in with Google"
-    : "Start Local Session";
-  const googlePendingLabel = isSupabaseConfigured
-    ? "Signing in with Google..."
-    : "Starting Local Session...";
 
   return (
     <ScrollView
@@ -164,30 +127,21 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         </View>
       ) : null}
 
-      {/* Path 1: Google OAuth / Local Embedded Wallet */}
+      {/* Path 1: Google OAuth (Embedded Non-Custodial Vault) */}
       <View style={styles.authCard}>
-        <Text style={styles.cardEyebrow}>PATH 1 • ACCOUNT OR LOCAL SESSION</Text>
-        <Text style={styles.cardTitle}>
-          {isSupabaseConfigured ? "Sign in with Google" : "Local Sovereign Session"}
+        <Text style={styles.cardEyebrow}>
+          PATH 1 • EMBEDDED NON-CUSTODIAL VAULT
         </Text>
+        <Text style={styles.cardTitle}>Sign in with Google</Text>
         <Text style={styles.cardDescription}>
           {isSupabaseConfigured
-            ? "Authenticate via Google OAuth with automatic non-custodial L2 wallet provisioning on-device."
-            : "Supabase OAuth is unconfigured. Start an offline encrypted session backed by your on-device Arbitrum Sepolia wallet."}
+            ? "Authenticate via Google OAuth with automatic non-custodial Arbitrum Sepolia wallet provisioning on-device."
+            : "Authenticate with an on-device embedded Arbitrum Sepolia wallet (offline mode active while Supabase OAuth is unconfigured)."}
         </Text>
-
-        {hasExistingWallet && existingWalletAddress ? (
-          <View testID="login-local-wallet-badge" style={styles.walletBadge}>
-            <Text style={styles.walletBadgeLabel}>Local Wallet:</Text>
-            <Text style={styles.walletBadgeValue}>
-              {formatShortAddress(existingWalletAddress)}
-            </Text>
-          </View>
-        ) : null}
 
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={googleButtonLabel}
+          accessibilityLabel="Sign in with Google"
           accessibilityState={{ disabled: isSubmitting }}
           testID="login-google-button"
           disabled={isSubmitting}
@@ -199,70 +153,22 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           onPress={handleGoogleSignIn}
         >
           <Text style={styles.primaryButtonText}>
-            {pendingMethod === "google" ? googlePendingLabel : googleButtonLabel}
+            {pendingMethod === "google"
+              ? "Signing in with Google..."
+              : "Sign in with Google"}
           </Text>
         </Pressable>
-
-        {isSupabaseConfigured && onStartLocalSession ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Start Local Session"
-            accessibilityState={{ disabled: isSubmitting }}
-            testID="login-local-session-button"
-            disabled={isSubmitting}
-            style={({ pressed }) => [
-              styles.secondaryButton,
-              isSubmitting ? styles.buttonDisabled : null,
-              pressed ? styles.buttonPressed : null
-            ]}
-            onPress={handleLocalSignIn}
-          >
-            <Text style={styles.secondaryButtonText}>
-              {pendingMethod === "local"
-                ? "Starting Local Session..."
-                : "Start Local Session"}
-            </Text>
-          </Pressable>
-        ) : null}
       </View>
 
-      {/* Path 2: MetaMask */}
+      {/* Path 2: WalletConnect v2 (External EIP-1193 Wallet) */}
       <View style={styles.authCard}>
-        <Text style={styles.cardEyebrow}>PATH 2 • BROWSER / MOBILE WALLET</Text>
-        <Text style={styles.cardTitle}>MetaMask</Text>
-        <Text style={styles.cardDescription}>
-          Connect directly with MetaMask (EIP-1193) to sign daily EIP-712
-          check-in proofs without generating an embedded key.
+        <Text style={styles.cardEyebrow}>
+          PATH 2 • EXTERNAL WALLET (WALLETCONNECT V2)
         </Text>
-
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Sign in with MetaMask"
-          accessibilityState={{ disabled: isSubmitting }}
-          testID="login-metamask-button"
-          disabled={isSubmitting}
-          style={({ pressed }) => [
-            styles.metamaskButton,
-            isSubmitting ? styles.buttonDisabled : null,
-            pressed ? styles.buttonPressed : null
-          ]}
-          onPress={handleMetaMaskSignIn}
-        >
-          <Text style={styles.metamaskButtonText}>
-            {pendingMethod === "metamask"
-              ? "Connecting MetaMask..."
-              : "Sign in with MetaMask"}
-          </Text>
-        </Pressable>
-      </View>
-
-      {/* Path 3: WalletConnect v2 */}
-      <View style={styles.authCard}>
-        <Text style={styles.cardEyebrow}>PATH 3 • WALLETCONNECT V2</Text>
-        <Text style={styles.cardTitle}>WalletConnect</Text>
+        <Text style={styles.cardTitle}>Sign in with WalletConnect</Text>
         <Text style={styles.cardDescription}>
-          Pair an external mobile or hardware wallet over WalletConnect v2 for
-          non-custodial Arbitrum Sepolia EIP-712 signing.
+          Pair Bitget Wallet, MetaMask, Trust Wallet, or a desktop wallet over
+          WalletConnect v2 for non-custodial Arbitrum Sepolia EIP-712 signing.
         </Text>
         <Text
           testID="login-walletconnect-status"
@@ -280,7 +186,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="WalletConnect"
+          accessibilityLabel="Sign in with WalletConnect"
           accessibilityState={{ disabled: isSubmitting }}
           testID="login-walletconnect-button"
           disabled={isSubmitting}
@@ -294,7 +200,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           <Text style={styles.walletConnectButtonText}>
             {pendingMethod === "walletconnect"
               ? "Connecting WalletConnect..."
-              : "WalletConnect"}
+              : "Sign in with WalletConnect"}
           </Text>
         </Pressable>
       </View>
@@ -339,22 +245,24 @@ const styles = StyleSheet.create({
   sovereigntyPillText: {
     fontSize: 11,
     fontWeight: "700",
-    color: "#10B981"
+    color: "#34D399",
+    letterSpacing: 0.3
   },
   title: {
-    fontSize: 26,
+    fontSize: 28,
     fontWeight: "800",
     color: "#F8FAFC",
-    marginBottom: 6
+    letterSpacing: 0.2,
+    marginBottom: 8
   },
   subtitle: {
     fontSize: 13,
     color: "#94A3B8",
-    lineHeight: 19
+    lineHeight: 20
   },
   errorBanner: {
-    backgroundColor: "rgba(244, 63, 94, 0.15)",
-    borderColor: "#F43F5E",
+    backgroundColor: "#450A0A",
+    borderColor: "#EF4444",
     borderWidth: 1,
     borderRadius: 12,
     padding: 12,
@@ -404,30 +312,6 @@ const styles = StyleSheet.create({
   statusUnconfigured: {
     color: "#FBBF24"
   },
-  walletBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    backgroundColor: "#161F30",
-    borderWidth: 1,
-    borderColor: "#334155",
-    borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    marginBottom: 12,
-    alignSelf: "flex-start"
-  },
-  walletBadgeLabel: {
-    fontSize: 11,
-    fontWeight: "600",
-    color: "#94A3B8"
-  },
-  walletBadgeValue: {
-    fontSize: 12,
-    fontFamily: "monospace",
-    fontWeight: "700",
-    color: "#38BDF8"
-  },
   primaryButton: {
     backgroundColor: "#38BDF8",
     paddingVertical: 14,
@@ -438,31 +322,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: "800",
     color: "#082F49"
-  },
-  secondaryButton: {
-    backgroundColor: "#1E293B",
-    borderWidth: 1,
-    borderColor: "#334155",
-    paddingVertical: 12,
-    borderRadius: 12,
-    alignItems: "center",
-    marginTop: 10
-  },
-  secondaryButtonText: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: "#38BDF8"
-  },
-  metamaskButton: {
-    backgroundColor: "#F59E0B",
-    paddingVertical: 14,
-    borderRadius: 12,
-    alignItems: "center"
-  },
-  metamaskButtonText: {
-    fontSize: 14,
-    fontWeight: "800",
-    color: "#451A03"
   },
   walletConnectButton: {
     backgroundColor: "#10B981",

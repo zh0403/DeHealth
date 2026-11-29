@@ -20,6 +20,8 @@ export interface ErrorNoticeModalProps {
   readonly visible: boolean;
   readonly notice: ErrorNoticePayload | null;
   readonly onDismiss: () => void;
+  readonly onRetryAction?: () => void;
+  readonly retryActionLabel?: string;
   readonly onCopyWalletAddress?: (address: string) => Promise<void> | void;
 }
 
@@ -123,6 +125,8 @@ export const ErrorNoticeModal: React.FC<ErrorNoticeModalProps> = ({
   visible,
   notice,
   onDismiss,
+  onRetryAction,
+  retryActionLabel = "Retry Unlock",
   onCopyWalletAddress
 }) => {
   const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
@@ -215,6 +219,20 @@ export const ErrorNoticeModal: React.FC<ErrorNoticeModalProps> = ({
                 <Text style={styles.copyFeedbackText}>{copyFeedback}</Text>
               ) : null}
             </View>
+          ) : null}
+
+          {onRetryAction ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={retryActionLabel}
+              style={({ pressed }) => [
+                styles.retryBtn,
+                pressed ? styles.btnPressed : null
+              ]}
+              onPress={onRetryAction}
+            >
+              <Text style={styles.retryBtnText}>{retryActionLabel}</Text>
+            </Pressable>
           ) : null}
 
           <Pressable
@@ -329,6 +347,18 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "700",
     color: "#F8FAFC"
+  },
+  retryBtn: {
+    backgroundColor: "#10B981",
+    borderRadius: 10,
+    paddingVertical: 11,
+    alignItems: "center",
+    marginBottom: 8
+  },
+  retryBtnText: {
+    fontSize: 13,
+    fontWeight: "800",
+    color: "#022C22"
   },
   btnPressed: {
     opacity: 0.78

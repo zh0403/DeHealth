@@ -290,14 +290,44 @@ export function applyRuntimeFatigueScaling(
   return { ...plan, exercises, isFatigueScaled: true };
 }
 
+const WEEKLY_TRAINING_DAY_SLOTS: Readonly<Record<number, readonly number[]>> =
+  Object.freeze({
+    1: Object.freeze([1]),
+    2: Object.freeze([1, 4]),
+    3: Object.freeze([1, 3, 5]),
+    4: Object.freeze([1, 2, 4, 5]),
+    5: Object.freeze([1, 2, 3, 5, 6]),
+    6: Object.freeze([1, 2, 3, 4, 5, 6]),
+    7: Object.freeze([1, 2, 3, 4, 5, 6, 7])
+  });
+
+/**
+ * Returns the deterministic 1-indexed day-of-week training slots (`1..7`) for
+ * a chosen `weeklyWorkoutFrequency` (`1..7`). Remaining days are scheduled as
+ * Rest & Recovery days with zero prescribed exercises. Day 1 is always a
+ * training day so onboarding starts immediately with an active workout.
+ */
+export function getWeeklyTrainingDaySlots(
+  weeklyWorkoutFrequency: number
+): readonly number[] {
+  const clamped = Math.min(7, Math.max(1, Math.round(weeklyWorkoutFrequency)));
+  return WEEKLY_TRAINING_DAY_SLOTS[clamped] ?? WEEKLY_TRAINING_DAY_SLOTS[3]!;
+}
+
 /**
  * Creates default workout items for a given day in the 14-day schedule.
  */
 export function createDefaultExercises(
   dayNumber: number,
-  isFatigued: boolean
+  isFatigued: boolean,
+  templateSequenceIndex?: number
 ): WorkoutExerciseItem[] {
-  const templateIndex = (dayNumber - 1) % DEFAULT_WORKOUT_TEMPLATES.length;
+  const rawIndex =
+    templateSequenceIndex !== undefined ? templateSequenceIndex : dayNumber - 1;
+  const templateIndex =
+    ((rawIndex % DEFAULT_WORKOUT_TEMPLATES.length) +
+      DEFAULT_WORKOUT_TEMPLATES.length) %
+    DEFAULT_WORKOUT_TEMPLATES.length;
   const template = DEFAULT_WORKOUT_TEMPLATES[templateIndex]!;
 
   return template.map((item, idx) => {
@@ -325,7 +355,9 @@ export function createDefaultExercises(
 }
 
 /**
- * Generates a full 14-day adaptive plan cycle with physiology targets and daily workout templates.
+ * Generates a full 14-day adaptive plan cycle with physiology targets and daily workout templates
+ * respecting `biometrics.weeklyWorkoutFrequency` (scheduling exactly that many training days
+ * per 7-day week and marking remaining days as Rest & Recovery).
  * If inactivity gap exceeds 48 hours, Day 1 exercises are scaled down by 30% for fatigue.
  */
 export function generate14DayPlan(
@@ -344,19 +376,28 @@ export function generate14DayPlan(
   const targetCalories = calculateTargetCalories(tdee, validatedBio.goal);
   const macroSplit = calculateMacroSplit(targetCalories, validatedBio.goal);
 
+  const trainingSlots = new Set<number>(
+    getWeeklyTrainingDaySlots(validatedBio.weeklyWorkoutFrequency)
+  );
+  let trainingSessionIndex = 0;
+
   const oneDayMs = 24 * 60 * 60 * 1000;
   const dailyPlans: DailyPlan[] = [];
 
   for (let day = 1; day <= 14; day++) {
     const dayDateMs = startDateMs + (day - 1) * oneDayMs;
     const dateStr = new Date(dayDateMs).toISOString().split("T")[0]!;
+    const dayOfWeek = ((day - 1) % 7) + 1;
+    const isTrainingDay = trainingSlots.has(dayOfWeek);
 
     const isFatigued =
-      day === 1 && lastLogTimestampMs !== null
+      isTrainingDay && day === 1 && lastLogTimestampMs !== null
         ? startDateMs - lastLogTimestampMs > FATIGUE_GAP_THRESHOLD_MS
         : false;
 
-    const exercises = createDefaultExercises(day, isFatigued);
+    const exercises = isTrainingDay
+      ? createDefaultExercises(day, isFatigued, trainingSessionIndex++)
+      : [];
 
     dailyPlans.push(
       DailyPlanSchema.parse({

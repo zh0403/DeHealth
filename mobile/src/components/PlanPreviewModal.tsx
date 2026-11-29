@@ -160,8 +160,9 @@ export const PlanPreviewModal: React.FC<PlanPreviewModalProps> = ({
                     <Text style={styles.splitDayLabel}>{day.dayLabel}</Text>
                     <Text style={styles.splitFocusTitle}>{day.focusTitle}</Text>
                     <Text style={styles.splitCountBadge}>
-                      {day.exerciseCount}{" "}
-                      {day.exerciseCount === 1 ? "exercise" : "exercises"}
+                      {day.exerciseCount === 0
+                        ? "Rest Day"
+                        : `${day.exerciseCount} ${day.exerciseCount === 1 ? "exercise" : "exercises"}`}
                     </Text>
                   </View>
                   <Text style={styles.splitExercises}>

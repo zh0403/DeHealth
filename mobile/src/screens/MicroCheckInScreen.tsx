@@ -29,6 +29,12 @@ import {
   scaleFoodPresetPortion
 } from "../services/adaptivePlanEngine";
 import {
+  cancelActiveExternalWalletRpc,
+  ExternalWalletRpcStatusEvent,
+  isExternalEip1193Signer,
+  subscribeExternalWalletRpcStatus
+} from "../services/authService";
+import {
   buildDailyCheckInCommitment,
   deriveDeterministicDailySalt,
   hashTelemetry,
@@ -43,6 +49,7 @@ import {
 export type { StepCountSource } from "../services/sensorService";
 import {
   appendEphemeralFoodLog,
+  clearEphemeralStepLogs,
   DailyEphemeralLogBuffer,
   EphemeralFoodLogEntry,
   formatLocalCalendarDateKey,
@@ -52,6 +59,7 @@ import {
   purgeDailyEphemeralLogBuffer,
   recordEphemeralExerciseTick,
   recordEphemeralStepLog,
+  removeEphemeralFoodLog,
   rolloverStaleDailyEphemeralLogBuffer,
   saveDailyProofSigned,
   saveDailyTaskCompletion,
@@ -280,6 +288,64 @@ export interface LoggedMealRecord {
   readonly proteinGrams: number;
   readonly carbsGrams: number;
   readonly fatGrams: number;
+}
+
+/**
+ * Identifies Quick Check full-meal entries vs individual Detailed Log food items
+ * so logging single food items does not inflate the daily meal counter.
+ */
+export function isQuickMealEntryId(entryId: string): boolean {
+  return entryId.startsWith("meal_quick_");
+}
+
+/**
+ * Sanitizes manual step input by removing non-digit characters and stripping
+ * redundant leading zeros (e.g. `"05000"` -> `"5000"`, `"000"` -> `"0"`, `""` -> `""`).
+ */
+export function sanitizeStepInput(raw: string): string {
+  const digitsOnly = raw.replace(/[^0-9]/g, "");
+  if (digitsOnly.length === 0) {
+    return "";
+  }
+  return digitsOnly.replace(/^0+(?=\d)/, "");
+}
+
+/**
+ * Recomputes a `DailyPlan`'s logged calories and macronutrients strictly from
+ * the remaining logged food/meal entries (used when removing an erroneous entry).
+ */
+export function recalculateDailyPlanNutrition(
+  plan: DailyPlan,
+  entries: readonly Pick<
+    LoggedMealRecord,
+    "caloriesKcal" | "proteinGrams" | "carbsGrams" | "fatGrams"
+  >[]
+): DailyPlan {
+  let calories = 0;
+  let protein = 0;
+  let carbs = 0;
+  let fat = 0;
+  for (const item of entries) {
+    calories += item.caloriesKcal;
+    protein += item.proteinGrams;
+    carbs += item.carbsGrams;
+    fat += item.fatGrams;
+  }
+  const nextCalories = Math.max(0, Math.round(calories));
+  const nextProtein = Math.max(0, Number(protein.toFixed(1)));
+  const nextCarbs = Math.max(0, Number(carbs.toFixed(1)));
+  const nextFat = Math.max(0, Number(fat.toFixed(1)));
+  const allExercisesDone =
+    plan.exercises.length > 0 && plan.exercises.every((ex) => ex.completed);
+
+  return {
+    ...plan,
+    loggedCaloriesKcal: nextCalories,
+    loggedProteinGrams: nextProtein,
+    loggedCarbsGrams: nextCarbs,
+    loggedFatGrams: nextFat,
+    completed: allExercisesDone && nextCalories > 0
+  };
 }
 
 function mapEphemeralFoodLogsToMeals(
@@ -605,12 +671,65 @@ export function formatShortWalletAddress(address: string): string {
   return trimmed;
 }
 
+function summarizeDeepLinkTarget(targetUrl?: string | null): string | null {
+  if (typeof targetUrl !== "string") {
+    return null;
+  }
+  const trimmed = targetUrl.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  const queryIdx = trimmed.indexOf("?");
+  return queryIdx >= 0 ? trimmed.slice(0, queryIdx) : trimmed;
+}
+
+function formatExternalWalletStepStatus(
+  stage: "eip712" | "tx",
+  event: ExternalWalletRpcStatusEvent
+): string {
+  const stepPrefix = stage === "eip712" ? "2/3" : "3/3";
+  if (event.phase === "reconnecting-relay") {
+    return `${stepPrefix} Reconnecting WalletConnect relay...`;
+  }
+  if (event.phase === "sending-to-relay") {
+    return stage === "eip712"
+      ? "2/3 Sending EIP-712 request to relay..."
+      : "3/3 Sending transaction request to relay...";
+  }
+  if (event.phase === "relay-published") {
+    return stage === "eip712"
+      ? "2/3 Request delivered — approve in wallet..."
+      : "3/3 Request delivered — approve transaction in wallet...";
+  }
+  const peerLabel =
+    typeof event.peerName === "string" && event.peerName.trim().length > 0
+      ? event.peerName.trim()
+      : "wallet";
+  const schemeHint = summarizeDeepLinkTarget(event.targetUrl);
+  const targetDisplay = schemeHint ? `${peerLabel} (${schemeHint})` : peerLabel;
+  if (event.relayConfirmed) {
+    return stage === "eip712"
+      ? `2/3 Request delivered — approve in ${targetDisplay}...`
+      : `3/3 Request delivered — approve transaction in ${targetDisplay}...`;
+  }
+  return stage === "eip712"
+    ? `2/3 Opening ${targetDisplay} — approve EIP-712 signature...`
+    : `3/3 Opening ${targetDisplay} — approve transaction...`;
+}
+
+export interface DispatchSignedClaimOptions {
+  readonly shareToCommunityFeed?: boolean;
+}
+
 export interface MicroCheckInScreenProps {
   readonly userAddress: Address;
   readonly verifyingContract: Address;
   readonly currentStreak: number;
   readonly currentNonce: bigint;
   readonly signer?: Signer | null;
+  readonly isExternalWallet?: boolean;
+  readonly onOpenExternalWalletApp?: () => void;
+  readonly onCancelExternalSigning?: () => void;
   readonly collectTelemetry?: () => TelemetryData;
   readonly userProfile?: UserProfile;
   readonly dailyPlan?: DailyPlan;
@@ -629,7 +748,13 @@ export interface MicroCheckInScreenProps {
   readonly initialEphemeralBuffer?: DailyEphemeralLogBuffer | null;
   readonly currentDateKey?: string;
   readonly onUpdateDailyPlan?: (updatedPlan: DailyPlan) => void;
-  readonly onDispatchSignedClaim: (payload: SignedWorkoutClaimPayload) => Promise<void>;
+  readonly onDispatchSignedClaim: (
+    payload: SignedWorkoutClaimPayload,
+    options?: DispatchSignedClaimOptions
+  ) => Promise<void>;
+  readonly onShareSignedProofToFeed?: (
+    payload: SignedWorkoutClaimPayload
+  ) => Promise<void>;
   readonly onError?: (error: unknown) => void;
   readonly lastTxHash?: string | null;
   readonly lastExplorerUrl?: string | null;
@@ -642,6 +767,9 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
   currentStreak,
   currentNonce,
   signer,
+  isExternalWallet = false,
+  onOpenExternalWalletApp,
+  onCancelExternalSigning,
   collectTelemetry,
   userProfile = DEFAULT_PROFILE,
   dailyPlan: externalDailyPlan,
@@ -660,6 +788,7 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
   currentDateKey,
   onUpdateDailyPlan,
   onDispatchSignedClaim,
+  onShareSignedProofToFeed,
   onError,
   lastTxHash,
   lastExplorerUrl,
@@ -772,12 +901,22 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
     if (
       typeof initialStepCount === "number" &&
       Number.isFinite(initialStepCount) &&
-      initialStepCount >= 0
+      initialStepCount > 0
     ) {
       return String(Math.round(initialStepCount));
     }
-    return String(initialBufferedStep ? initialBufferedStep.steps : 0);
+    return initialBufferedStep && initialBufferedStep.steps > 0
+      ? String(initialBufferedStep.steps)
+      : "";
   });
+  const [hasAppliedManualSteps, setHasAppliedManualSteps] = useState<boolean>(
+    () =>
+      Boolean(
+        initialBufferedStep &&
+          initialBufferedStep.source === "manual-fallback" &&
+          initialBufferedStep.steps > 0
+      )
+  );
   const [stepInputError, setStepInputError] = useState<string | null>(null);
   const [isSyncingSteps, setIsSyncingSteps] = useState<boolean>(false);
   const [isUpdatingTask, setIsUpdatingTask] = useState<boolean>(false);
@@ -805,9 +944,13 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
           reading.source === "hardware" ? reading.source : prev
         );
         setManualStepsInput((prev) =>
-          reading.source === "hardware" || prev === "0"
-            ? String(reading.steps)
-            : prev
+          reading.source === "hardware"
+            ? reading.steps > 0
+              ? String(reading.steps)
+              : ""
+            : prev === "0"
+              ? ""
+              : prev
         );
       } catch (err: unknown) {
         if (!mounted) return;
@@ -838,6 +981,7 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
         if (res.purged) {
           setLoggedMeals([]);
           setEphemeralStepLogsCount(0);
+          setHasAppliedManualSteps(false);
           return;
         }
         if (res.activeBuffer) {
@@ -849,7 +993,8 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
               activeBuffer.stepLogs[activeBuffer.stepLogs.length - 1]!;
             setTodaySteps(latestStep.steps);
             setStepSource(latestStep.source);
-            setManualStepsInput(String(latestStep.steps));
+            setManualStepsInput(latestStep.steps > 0 ? String(latestStep.steps) : "");
+            setHasAppliedManualSteps(latestStep.source === "manual-fallback");
           }
           setLocalPlan((prev) =>
             mergeEphemeralBufferIntoPlan(prev, activeBuffer)
@@ -878,8 +1023,32 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
         : []
   );
 
+  const usingExternalWallet = Boolean(
+    isExternalWallet || isExternalEip1193Signer(signer)
+  );
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const isSubmittingRef = useRef<boolean>(false);
+  const signingAttemptIdRef = useRef<number>(0);
+  const signingStageRef = useRef<"eip712" | "tx" | null>(null);
+
+  useEffect(() => {
+    if (!usingExternalWallet) {
+      return;
+    }
+    return subscribeExternalWalletRpcStatus((event) => {
+      const activeStage = signingStageRef.current;
+      if (!isSubmittingRef.current || !activeStage) {
+        return;
+      }
+      setStatusStep(formatExternalWalletStepStatus(activeStage, event));
+    });
+  }, [usingExternalWallet]);
+  const [shareToCommunityFeed, setShareToCommunityFeed] =
+    useState<boolean>(false);
+  const [hasSharedCurrentProof, setHasSharedCurrentProof] =
+    useState<boolean>(false);
+  const [isSharingToFeed, setIsSharingToFeed] = useState<boolean>(false);
+  const isSharingToFeedRef = useRef<boolean>(false);
   const [activeCardId, setActiveCardId] = useState<string | null>(null);
   const [statusStep, setStatusStep] = useState<string>(
     "Track meals & tick off exercises to unlock your Daily Proof"
@@ -920,6 +1089,16 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
   const scaledPreview = useMemo<FoodPresetItem>(() => {
     return scaleFoodPresetPortion(selectedPreset, equivalentGrams);
   }, [selectedPreset, equivalentGrams]);
+
+  const quickMealItems = useMemo<readonly LoggedMealRecord[]>(
+    () => loggedMeals.filter((item) => isQuickMealEntryId(item.id)),
+    [loggedMeals]
+  );
+
+  const detailedFoodItems = useMemo<readonly LoggedMealRecord[]>(
+    () => loggedMeals.filter((item) => !isQuickMealEntryId(item.id)),
+    [loggedMeals]
+  );
 
   const workoutStats = useMemo(
     () => getWorkoutCompletionStats(localPlan.exercises),
@@ -1039,7 +1218,7 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
       await recordFoodPortion(
         selectedPreset,
         equivalentGrams,
-        "meal",
+        "food",
         (scaled) =>
           `Logged ${quantityLabel} ${selectedPreset.name} (+${Math.round(scaled.caloriesKcal)} kcal, +${scaled.proteinGrams}g P)`,
         quantityLabel
@@ -1047,12 +1226,65 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
     } catch (err: unknown) {
       const message =
         err instanceof Error ? err.message : "Failed to log food portion";
-      setStatusStep(`Meal log failed: ${message}`);
+      setStatusStep(`Food item log failed: ${message}`);
       onErrorRef.current?.(err);
     } finally {
       isUpdatingTaskRef.current = false;
       setIsUpdatingTask(false);
     }
+  };
+
+  const handleRemoveFoodEntry = async (entryId: string): Promise<void> => {
+    if (isUpdatingTaskRef.current || isUpdatingTask) {
+      return;
+    }
+    const removed = loggedMeals.find((item) => item.id === entryId);
+    if (!removed) {
+      return;
+    }
+
+    isUpdatingTaskRef.current = true;
+    setIsUpdatingTask(true);
+    try {
+      const remainingEntries = loggedMeals.filter((item) => item.id !== entryId);
+      const nextPlan = recalculateDailyPlanNutrition(localPlan, remainingEntries);
+      applyPlanUpdate(nextPlan);
+      setLoggedMeals(remainingEntries);
+      setStatusStep(
+        isQuickMealEntryId(removed.id)
+          ? `Removed quick meal (-${Math.round(removed.caloriesKcal)} kcal, -${removed.proteinGrams}g P)`
+          : `Removed ${removed.name} (-${Math.round(removed.caloriesKcal)} kcal, -${removed.proteinGrams}g P)`
+      );
+
+      try {
+        await removeEphemeralFoodLog(entryId);
+        if (remainingEntries.length === 0) {
+          await saveDailyTaskCompletion(
+            localPlan.dayNumber,
+            "nutrition_logged",
+            false
+          );
+        }
+      } catch {
+        // Non-fatal in preview environments
+      }
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : "Failed to remove logged item";
+      setStatusStep(`Remove item failed: ${message}`);
+      onErrorRef.current?.(err);
+    } finally {
+      isUpdatingTaskRef.current = false;
+      setIsUpdatingTask(false);
+    }
+  };
+
+  const handleUndoLastQuickMeal = async (): Promise<void> => {
+    const latestQuickMeal = quickMealItems[0];
+    if (!latestQuickMeal) {
+      return;
+    }
+    await handleRemoveFoodEntry(latestQuickMeal.id);
   };
 
   const handleToggleExercise = async (exerciseId: string): Promise<void> => {
@@ -1174,23 +1406,21 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
     setIsUpdatingTask(true);
     try {
       const basePreset = DUAL_TRACK_FOOD_PRESETS[0]!;
-      const quickGrams =
-        localPlan.loggedCaloriesKcal === 0
-          ? Math.max(
-              150,
-              Math.round(
-                (Math.max(330, Math.round(localPlan.targetCaloriesKcal * 0.25)) /
-                  Math.max(1, basePreset.caloriesKcal)) *
-                  basePreset.servingSizeGrams
-              )
-            )
-          : 150;
+      const nextMealNumber = quickMealItems.length + 1;
+      const quickGrams = Math.max(
+        150,
+        Math.round(
+          (Math.max(330, Math.round(localPlan.targetCaloriesKcal * 0.25)) /
+            Math.max(1, basePreset.caloriesKcal)) *
+            basePreset.servingSizeGrams
+        )
+      );
       await recordFoodPortion(
         basePreset,
         quickGrams,
         "meal_quick",
         (scaled) =>
-          `Express nutrition target met (+${Math.round(scaled.caloriesKcal)} kcal, +${scaled.proteinGrams}g P) — Daily Proof unlocked!`
+          `Logged Quick Meal #${nextMealNumber} (+${Math.round(scaled.caloriesKcal)} kcal, +${scaled.proteinGrams}g P) — Daily Proof unlocked!`
       );
     } catch (err: unknown) {
       const message =
@@ -1204,10 +1434,10 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
   };
 
   const handleApplyManualSteps = async (): Promise<void> => {
-    const trimmed = manualStepsInput.trim();
-    const parsed = Number(trimmed);
+    const sanitized = sanitizeStepInput(manualStepsInput.trim());
+    const parsed = Number(sanitized);
     if (
-      trimmed === "" ||
+      sanitized === "" ||
       !Number.isInteger(parsed) ||
       parsed < 0 ||
       parsed > 200_000
@@ -1217,7 +1447,9 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
     }
     setStepInputError(null);
     setTodaySteps(parsed);
+    setManualStepsInput(parsed > 0 ? String(parsed) : "");
     setStepSource("manual-fallback");
+    setHasAppliedManualSteps(true);
     setEphemeralStepLogsCount((prev) => prev + 1);
     setStatusStep(
       parsed >= dailyStepGoal
@@ -1243,6 +1475,69 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
     }
   };
 
+  const handleReapplyManualSteps = async (): Promise<void> => {
+    setHasAppliedManualSteps(false);
+    setTodaySteps(0);
+    setManualStepsInput("");
+    setStepInputError(null);
+    setEphemeralStepLogsCount(0);
+    setStatusStep("Cleared applied steps — enter a new daily step count (on-device only).");
+    try {
+      await clearEphemeralStepLogs();
+    } catch {
+      // Non-fatal in preview environments
+    }
+  };
+
+  const handleCancelPendingSigning = (): void => {
+    if (!isSubmittingRef.current && !isSubmitting) {
+      return;
+    }
+    signingAttemptIdRef.current += 1;
+    signingStageRef.current = null;
+    onCancelExternalSigning?.();
+    cancelActiveExternalWalletRpc(
+      "Wallet approval cancelled. Retry signing or reconnect WalletConnect if your wallet did not prompt."
+    );
+    isSubmittingRef.current = false;
+    setIsSubmitting(false);
+    setActiveCardId(null);
+    setStatusStep(
+      "Wallet approval cancelled. Tap Complete & Sign Daily Proof to retry, or reconnect WalletConnect if the session is stale."
+    );
+  };
+
+  const handleShareProofToFeed = async (): Promise<void> => {
+    if (
+      !lastSignedPayload ||
+      !onShareSignedProofToFeed ||
+      hasSharedCurrentProof ||
+      isSharingToFeedRef.current ||
+      isSharingToFeed
+    ) {
+      return;
+    }
+    isSharingToFeedRef.current = true;
+    setIsSharingToFeed(true);
+    try {
+      await onShareSignedProofToFeed(lastSignedPayload);
+      setHasSharedCurrentProof(true);
+      setStatusStep(
+        "Shared anonymized milestone to Community Feed (zero raw biometrics disclosed)."
+      );
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : "Unable to share milestone to Community Feed.";
+      setStatusStep(`Share to feed failed: ${message}`);
+      onErrorRef.current?.(err);
+    } finally {
+      isSharingToFeedRef.current = false;
+      setIsSharingToFeed(false);
+    }
+  };
+
   const handleSignAndDispatchProof = async (
     cardOverride?: HabitCardDefinition
   ): Promise<void> => {
@@ -1253,6 +1548,8 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
       setStatusStep(MINIMUM_PROGRESS_MESSAGE);
       return;
     }
+    const attemptId = ++signingAttemptIdRef.current;
+    const shouldShareOnSubmit = shareToCommunityFeed;
     isSubmittingRef.current = true;
     setIsSubmitting(true);
     setActiveCardId(cardOverride?.id ?? "dual-track-proof");
@@ -1314,7 +1611,16 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
         // Non-fatal: the commitment is still valid, only later reveal is lost.
       }
 
-      setStatusStep("2/3 Signing EIP-712 WorkoutProof on-device...");
+      if (signingAttemptIdRef.current !== attemptId) {
+        return;
+      }
+
+      signingStageRef.current = "eip712";
+      setStatusStep(
+        usingExternalWallet
+          ? "2/3 Waiting for EIP-712 signature in wallet..."
+          : "2/3 Signing EIP-712 WorkoutProof on-device..."
+      );
       const deadlineSeconds = BigInt(Math.floor(Date.now() / 1000) + 3600);
       const proof: WorkoutProof = {
         user: userAddress,
@@ -1330,9 +1636,23 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
         );
       }
       const signedPayload = await signWorkoutProof(signer, proof, verifyingContract);
+      if (signingAttemptIdRef.current !== attemptId) {
+        return;
+      }
 
-      setStatusStep("3/3 Dispatching verified proof to DeHealthRewardGate...");
-      await onDispatchSignedClaim(signedPayload);
+      signingStageRef.current = "tx";
+      setStatusStep(
+        usingExternalWallet
+          ? "3/3 Waiting for transaction approval in wallet..."
+          : "3/3 Dispatching verified proof to DeHealthRewardGate..."
+      );
+      await onDispatchSignedClaim(signedPayload, {
+        shareToCommunityFeed: shouldShareOnSubmit
+      });
+      signingStageRef.current = null;
+      if (signingAttemptIdRef.current !== attemptId) {
+        return;
+      }
 
       try {
         await purgeDailyEphemeralLogBuffer();
@@ -1357,6 +1677,7 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
         // Non-fatal
       }
 
+      setHasSharedCurrentProof(shouldShareOnSubmit);
       setLastSignedPayload(signedPayload);
       setCompletedHabit(
         cardOverride ?? {
@@ -1375,16 +1696,24 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
         }
       );
       setStatusStep(
-        `Verified! Proof ${telemetryHash.slice(0, 10)}... signed & dispatched.`
+        shouldShareOnSubmit
+          ? `Verified! Proof ${telemetryHash.slice(0, 10)}... signed, dispatched & shared to Community Feed.`
+          : `Verified! Proof ${telemetryHash.slice(0, 10)}... signed & dispatched (kept private from feed).`
       );
     } catch (err: unknown) {
+      if (signingAttemptIdRef.current !== attemptId) {
+        return;
+      }
       const message = err instanceof Error ? err.message : "Unknown signing error";
       setStatusStep(`Check-in failed: ${message}`);
       onErrorRef.current?.(err);
     } finally {
-      isSubmittingRef.current = false;
-      setIsSubmitting(false);
-      setActiveCardId(null);
+      if (signingAttemptIdRef.current === attemptId) {
+        signingStageRef.current = null;
+        isSubmittingRef.current = false;
+        setIsSubmitting(false);
+        setActiveCardId(null);
+      }
     }
   };
 
@@ -1518,8 +1847,12 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
       {/* Privacy & 11:59 PM Settlement Notice Banner */}
       <View testID="ephemeral-buffer-notice" style={styles.ephemeralNoticeBanner}>
         <Text style={styles.ephemeralNoticeCounts}>
-          {loggedMeals.length} meals • {workoutStats.completedCount}/
-          {workoutStats.totalCount} exercises • {todaySteps.toLocaleString()} steps
+          {quickMealItems.length}{" "}
+          {quickMealItems.length === 1 ? "meal" : "meals"} •{" "}
+          {detailedFoodItems.length}{" "}
+          {detailedFoodItems.length === 1 ? "food item" : "food items"} •{" "}
+          {workoutStats.completedCount}/{workoutStats.totalCount} exercises •{" "}
+          {todaySteps.toLocaleString()} steps
           {ephemeralStepLogsCount > 0
             ? ` (${ephemeralStepLogsCount} step updates)`
             : ""}
@@ -1582,6 +1915,43 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
               </Text>
             </Pressable>
           </View>
+
+          {onShareSignedProofToFeed ? (
+            <Pressable
+              testID="checkin-share-proof-btn"
+              accessibilityRole="button"
+              accessibilityLabel={
+                hasSharedCurrentProof
+                  ? "Shared to Community Feed"
+                  : "Share to Community Feed"
+              }
+              accessibilityState={{
+                disabled: hasSharedCurrentProof || isSharingToFeed
+              }}
+              disabled={hasSharedCurrentProof || isSharingToFeed}
+              style={[
+                styles.shareProofBtn,
+                hasSharedCurrentProof ? styles.shareProofBtnShared : null,
+                isSharingToFeed ? styles.buttonDisabled : null
+              ]}
+              onPress={() => {
+                void handleShareProofToFeed();
+              }}
+            >
+              <Text
+                style={[
+                  styles.shareProofBtnText,
+                  hasSharedCurrentProof ? styles.shareProofBtnTextShared : null
+                ]}
+              >
+                {hasSharedCurrentProof
+                  ? "✓ Shared to Community Feed"
+                  : isSharingToFeed
+                    ? "Sharing Milestone..."
+                    : "📢 Share to Community Feed"}
+              </Text>
+            </Pressable>
+          ) : null}
 
           {l2MintSimulation || lastTxHash ? (
             <View style={styles.l2ReceiptBox}>
@@ -1651,37 +2021,63 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
             </Text>
           </Pressable>
 
-          <Pressable
-            testID="quick-nutrition-done-btn"
-            accessibilityRole="button"
-            accessibilityLabel="Express Nutrition Target Met"
-            accessibilityState={{ disabled: isUpdatingTask }}
-            disabled={isUpdatingTask}
-            style={[
-              styles.quickActionCard,
-              localPlan.loggedCaloriesKcal > 0
-                ? styles.quickActionCardCompleted
-                : null,
-              isUpdatingTask ? styles.buttonDisabled : null
-            ]}
-            onPress={() => {
-              void handleQuickNutritionDone();
-            }}
-          >
-            <View style={styles.quickActionTextCol}>
-              <Text style={styles.trackTag}>QUICK NUTRITION • 1-TAP</Text>
-              <Text style={styles.quickCardTitle}>
-                🥗 Express Nutrition Target Met
+          <View style={styles.quickNutritionGroup}>
+            <Pressable
+              testID="quick-nutrition-done-btn"
+              accessibilityRole="button"
+              accessibilityLabel="Express Nutrition Target Met"
+              accessibilityState={{ disabled: isUpdatingTask }}
+              disabled={isUpdatingTask}
+              style={[
+                styles.quickActionCard,
+                quickMealItems.length > 0 ? styles.quickActionCardCompact : null,
+                localPlan.loggedCaloriesKcal > 0
+                  ? styles.quickActionCardCompleted
+                  : null,
+                isUpdatingTask ? styles.buttonDisabled : null
+              ]}
+              onPress={() => {
+                void handleQuickNutritionDone();
+              }}
+            >
+              <View style={styles.quickActionTextCol}>
+                <Text style={styles.trackTag}>QUICK NUTRITION • MULTI-MEAL</Text>
+                <Text style={styles.quickCardTitle}>
+                  🥗 Quick Meal Log
+                </Text>
+                <Text style={styles.quickCardSub}>
+                  {localPlan.loggedCaloriesKcal} / {localPlan.targetCaloriesKcal} kcal •{" "}
+                  {quickMealItems.length}{" "}
+                  {quickMealItems.length === 1 ? "meal" : "meals"} logged
+                </Text>
+              </View>
+              <Text style={styles.quickActionCta}>
+                {quickMealItems.length === 0 ? "+ Log Meal →" : "+ Log Another Meal"}
               </Text>
-              <Text style={styles.quickCardSub}>
-                {localPlan.loggedCaloriesKcal} / {localPlan.targetCaloriesKcal} kcal •{" "}
-                {loggedMeals.length} meals
-              </Text>
-            </View>
-            <Text style={styles.quickActionCta}>
-              {localPlan.loggedCaloriesKcal > 0 ? "Logged ✓" : "Log Target →"}
-            </Text>
-          </Pressable>
+            </Pressable>
+
+            {quickMealItems.length > 0 ? (
+              <Pressable
+                testID="quick-nutrition-undo-btn"
+                accessibilityRole="button"
+                accessibilityLabel="Undo Last Quick Meal"
+                accessibilityState={{ disabled: isUpdatingTask }}
+                disabled={isUpdatingTask}
+                style={[
+                  styles.quickUndoBtn,
+                  isUpdatingTask ? styles.buttonDisabled : null
+                ]}
+                onPress={() => {
+                  void handleUndoLastQuickMeal();
+                }}
+              >
+                <Text style={styles.quickUndoBtnText}>
+                  ↩ Undo Meal #{quickMealItems.length} (-
+                  {Math.round(quickMealItems[0]!.caloriesKcal)} kcal)
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
 
           <View testID="quick-step-goal-card" style={styles.trackCard}>
             <View style={styles.trackHeaderRow}>
@@ -1876,19 +2272,37 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
           </Pressable>
         </View>
 
-        {loggedMeals.length > 0 ? (
+        {detailedFoodItems.length > 0 ? (
           <View style={styles.loggedMealsList}>
             <Text style={styles.loggedMealsHeader}>
-              Today&apos;s Logged Portions ({loggedMeals.length})
+              Today&apos;s Logged Food Items ({detailedFoodItems.length})
             </Text>
-            {loggedMeals.slice(0, 4).map((meal) => (
+            {detailedFoodItems.map((meal) => (
               <View key={meal.id} style={styles.loggedMealRow}>
-                <Text style={styles.loggedMealName}>
-                  {meal.name} ({meal.quantityDisplay ?? `${meal.grams}g`})
-                </Text>
-                <Text style={styles.loggedMealMacros}>
-                  +{Math.round(meal.caloriesKcal)} kcal • {meal.proteinGrams}g P
-                </Text>
+                <View style={styles.loggedMealTextCol}>
+                  <Text style={styles.loggedMealName}>
+                    {meal.name} ({meal.quantityDisplay ?? `${meal.grams}g`})
+                  </Text>
+                  <Text style={styles.loggedMealMacros}>
+                    +{Math.round(meal.caloriesKcal)} kcal • {meal.proteinGrams}g P
+                  </Text>
+                </View>
+                <Pressable
+                  testID={`remove-food-item-${meal.id}`}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Remove ${meal.name}`}
+                  accessibilityState={{ disabled: isUpdatingTask }}
+                  disabled={isUpdatingTask}
+                  style={[
+                    styles.removeFoodBtn,
+                    isUpdatingTask ? styles.buttonDisabled : null
+                  ]}
+                  onPress={() => {
+                    void handleRemoveFoodEntry(meal.id);
+                  }}
+                >
+                  <Text style={styles.removeFoodBtnText}>Remove</Text>
+                </Pressable>
               </View>
             ))}
           </View>
@@ -2002,27 +2416,51 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
                     Manual entry tracked for personal progress (hardware pedometer required for step-only proof unlock)
                   </Text>
                 </View>
-                <View style={styles.manualStepRow}>
-                  <TextInput
-                    accessibilityLabel="Manual step count input"
-                    style={styles.manualStepInput}
-                    value={manualStepsInput}
-                    onChangeText={setManualStepsInput}
-                    keyboardType="numeric"
-                    placeholder="Enter today's steps"
-                    placeholderTextColor="#64748B"
-                  />
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Apply Manual Steps"
-                    style={styles.applyStepsBtn}
-                    onPress={() => {
-                      void handleApplyManualSteps();
-                    }}
+                {hasAppliedManualSteps ? (
+                  <View
+                    testID="manual-steps-applied-summary"
+                    style={styles.appliedStepRow}
                   >
-                    <Text style={styles.applyStepsBtnText}>Apply Steps</Text>
-                  </Pressable>
-                </View>
+                    <Text style={styles.appliedStepText}>
+                      ✓ Applied: {todaySteps.toLocaleString()} steps (on-device)
+                    </Text>
+                    <Pressable
+                      testID="reapply-manual-steps-btn"
+                      accessibilityRole="button"
+                      accessibilityLabel="Reapply Manual Steps"
+                      style={styles.reapplyStepsBtn}
+                      onPress={() => {
+                        void handleReapplyManualSteps();
+                      }}
+                    >
+                      <Text style={styles.reapplyStepsBtnText}>Reapply</Text>
+                    </Pressable>
+                  </View>
+                ) : (
+                  <View style={styles.manualStepRow}>
+                    <TextInput
+                      accessibilityLabel="Manual step count input"
+                      style={styles.manualStepInput}
+                      value={manualStepsInput}
+                      onChangeText={(text) => {
+                        setManualStepsInput(sanitizeStepInput(text));
+                      }}
+                      keyboardType="numeric"
+                      placeholder="Enter today's steps"
+                      placeholderTextColor="#64748B"
+                    />
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Apply Manual Steps"
+                      style={styles.applyStepsBtn}
+                      onPress={() => {
+                        void handleApplyManualSteps();
+                      }}
+                    >
+                      <Text style={styles.applyStepsBtnText}>Apply Steps</Text>
+                    </Pressable>
+                  </View>
+                )}
               </View>
             ) : null}
 
@@ -2046,6 +2484,45 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
         </Text>
 
         <Pressable
+          testID="checkin-share-feed-toggle"
+          accessibilityRole="switch"
+          accessibilityLabel="Share anonymized milestone to Community Feed"
+          accessibilityState={{
+            checked: shareToCommunityFeed,
+            disabled: isSubmitting || isProofLocked
+          }}
+          disabled={isSubmitting || isProofLocked}
+          style={[
+            styles.shareToggleRow,
+            shareToCommunityFeed ? styles.shareToggleRowActive : null,
+            isSubmitting || isProofLocked ? styles.buttonDisabled : null
+          ]}
+          onPress={() => {
+            setShareToCommunityFeed((prev) => !prev);
+          }}
+        >
+          <View
+            style={[
+              styles.checkbox,
+              shareToCommunityFeed ? styles.checkboxChecked : null
+            ]}
+          >
+            <Text style={styles.checkboxMark}>
+              {shareToCommunityFeed ? "✓" : ""}
+            </Text>
+          </View>
+          <View style={styles.shareToggleTextCol}>
+            <Text style={styles.shareToggleTitle}>
+              Share milestone to Community Feed
+            </Text>
+            <Text style={styles.shareToggleSub}>
+              Optional • Publishes pseudonym, streak &amp; Keccak-256 hash only (zero biometrics)
+            </Text>
+          </View>
+        </Pressable>
+
+        <Pressable
+          testID="checkin-sign-proof-btn"
           accessibilityRole="button"
           accessibilityState={{ disabled: isSubmitting || !canSignProof || isProofLocked }}
           style={[
@@ -2061,12 +2538,44 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
             {isProofLocked
               ? "Daily Proof Signed & Claimed ✓"
               : isSubmitting
-                ? "Hashing & Signing EIP-712 Proof..."
+                ? usingExternalWallet
+                  ? "Waiting for Wallet Approval..."
+                  : "Hashing & Signing EIP-712 Proof..."
                 : !canSignProof
                   ? "Log a meal or finish 1 exercise to unlock"
                   : "Complete & Sign Daily Proof (+10 $DHT)"}
           </Text>
         </Pressable>
+
+        {isSubmitting && usingExternalWallet ? (
+          <View
+            testID="checkin-external-wallet-controls"
+            style={styles.externalWalletControlsRow}
+          >
+            {onOpenExternalWalletApp ? (
+              <Pressable
+                testID="checkin-open-wallet-btn"
+                accessibilityRole="button"
+                accessibilityLabel="Open Wallet App"
+                style={styles.externalWalletOpenBtn}
+                onPress={onOpenExternalWalletApp}
+              >
+                <Text style={styles.externalWalletOpenBtnText}>
+                  Open Wallet App
+                </Text>
+              </Pressable>
+            ) : null}
+            <Pressable
+              testID="checkin-cancel-signing-btn"
+              accessibilityRole="button"
+              accessibilityLabel="Cancel Wallet Approval"
+              style={styles.externalWalletCancelBtn}
+              onPress={handleCancelPendingSigning}
+            >
+              <Text style={styles.externalWalletCancelBtnText}>Cancel</Text>
+            </Pressable>
+          </View>
+        ) : null}
 
         <Text style={styles.statusText}>{statusStep}</Text>
       </View>
@@ -2519,17 +3028,36 @@ const styles = StyleSheet.create({
   },
   loggedMealRow: {
     flexDirection: "row",
+    alignItems: "center",
     justifyContent: "space-between",
-    paddingVertical: 3
+    gap: 8,
+    paddingVertical: 5
+  },
+  loggedMealTextCol: {
+    flex: 1
   },
   loggedMealName: {
     fontSize: 12,
     color: "#E2E8F0"
   },
   loggedMealMacros: {
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: "600",
-    color: "#10B981"
+    color: "#10B981",
+    marginTop: 1
+  },
+  removeFoodBtn: {
+    backgroundColor: "rgba(239, 68, 68, 0.14)",
+    borderWidth: 1,
+    borderColor: "rgba(248, 113, 113, 0.45)",
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 5
+  },
+  removeFoodBtnText: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: "#FCA5A5"
   },
   workoutProgressBadge: {
     backgroundColor: "#0F172A",
@@ -2805,6 +3333,58 @@ const styles = StyleSheet.create({
     fontWeight: "800",
     color: "#082F49"
   },
+  appliedStepRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    backgroundColor: "#0F172A",
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginTop: 4
+  },
+  appliedStepText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: "700",
+    color: "#38BDF8"
+  },
+  reapplyStepsBtn: {
+    backgroundColor: "#1E293B",
+    borderWidth: 1,
+    borderColor: "#38BDF8",
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8
+  },
+  reapplyStepsBtnText: {
+    fontSize: 11,
+    fontWeight: "800",
+    color: "#38BDF8"
+  },
+  quickNutritionGroup: {
+    marginBottom: 12
+  },
+  quickActionCardCompact: {
+    marginBottom: 6
+  },
+  quickUndoBtn: {
+    alignSelf: "flex-end",
+    backgroundColor: "rgba(239, 68, 68, 0.12)",
+    borderWidth: 1,
+    borderColor: "rgba(248, 113, 113, 0.4)",
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6
+  },
+  quickUndoBtnText: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: "#FCA5A5"
+  },
   stepErrorText: {
     fontSize: 12,
     fontWeight: "600",
@@ -2894,5 +3474,87 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "800",
     color: "#38BDF8"
+  },
+  shareToggleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#0F172A",
+    borderRadius: 10,
+    padding: 10,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    gap: 10
+  },
+  shareToggleRowActive: {
+    borderColor: "#38BDF8",
+    backgroundColor: "rgba(56, 189, 248, 0.1)"
+  },
+  shareToggleTextCol: {
+    flex: 1
+  },
+  shareToggleTitle: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: "#E2E8F0"
+  },
+  shareToggleSub: {
+    fontSize: 10,
+    color: "#94A3B8",
+    marginTop: 2
+  },
+  shareProofBtn: {
+    marginTop: 10,
+    backgroundColor: "rgba(56, 189, 248, 0.15)",
+    borderWidth: 1,
+    borderColor: "#38BDF8",
+    borderRadius: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    alignItems: "center"
+  },
+  shareProofBtnShared: {
+    backgroundColor: "rgba(16, 185, 129, 0.15)",
+    borderColor: "#10B981"
+  },
+  shareProofBtnText: {
+    fontSize: 12,
+    fontWeight: "800",
+    color: "#38BDF8"
+  },
+  shareProofBtnTextShared: {
+    color: "#34D399"
+  },
+  externalWalletControlsRow: {
+    flexDirection: "row",
+    gap: 8,
+    marginTop: 10
+  },
+  externalWalletOpenBtn: {
+    flex: 1,
+    backgroundColor: "#0284C7",
+    borderRadius: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    alignItems: "center"
+  },
+  externalWalletOpenBtnText: {
+    fontSize: 12,
+    fontWeight: "800",
+    color: "#FFFFFF"
+  },
+  externalWalletCancelBtn: {
+    backgroundColor: "transparent",
+    borderWidth: 1,
+    borderColor: "#EF4444",
+    borderRadius: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    alignItems: "center"
+  },
+  externalWalletCancelBtnText: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: "#FCA5A5"
   }
 });

@@ -23,4 +23,5 @@ export * from "./components/PlanPreviewModal";
 export * from "./components/AdminGovernanceModal";
 export * from "./components/ErrorNoticeModal";
 export * from "./components/WalletConnectQrModal";
+export * from "./components/GooglePinRecoveryModal";
 export * from "./utils/qrMatrix";

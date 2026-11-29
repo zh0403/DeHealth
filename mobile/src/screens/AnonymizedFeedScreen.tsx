@@ -12,7 +12,9 @@ export interface AnonymizedFeedScreenProps {
   readonly items: readonly AnonymizedFeedRecord[];
   readonly cheerCountsByFeedId?: Readonly<Record<string, number>>;
   readonly cheeredFeedIds?: Readonly<Record<string, boolean>>;
+  readonly currentUserPseudonym?: string | null;
   readonly onCheer?: (feedId: string) => void | Promise<void>;
+  readonly onDeletePost?: (feedId: string) => void | Promise<unknown>;
   readonly onError?: (error: unknown) => void;
 }
 
@@ -40,7 +42,9 @@ export const AnonymizedFeedScreen: React.FC<AnonymizedFeedScreenProps> = ({
   items,
   cheerCountsByFeedId = {},
   cheeredFeedIds = {},
+  currentUserPseudonym = null,
   onCheer,
+  onDeletePost,
   onError
 }) => {
   const [cheeredMap, setCheeredMap] = useState<Readonly<Record<string, boolean>>>({});
@@ -49,6 +53,77 @@ export const AnonymizedFeedScreen: React.FC<AnonymizedFeedScreenProps> = ({
     Readonly<Record<string, boolean>>
   >({});
   const submittingFeedIdsRef = useRef<Record<string, boolean>>({});
+  const [deletingFeedIds, setDeletingFeedIds] = useState<
+    Readonly<Record<string, boolean>>
+  >({});
+  const deletingFeedIdsRef = useRef<Record<string, boolean>>({});
+  const [optimisticallyDeletedIds, setOptimisticallyDeletedIds] = useState<
+    Readonly<Record<string, boolean>>
+  >({});
+
+  const normalizedCurrentPseudonym =
+    typeof currentUserPseudonym === "string"
+      ? currentUserPseudonym.trim().toLowerCase()
+      : "";
+
+  const visibleItems = items.filter(
+    (item) => !optimisticallyDeletedIds[item.id]
+  );
+
+  const handleDeletePress = async (
+    feedId: string,
+    authorPseudonym: string
+  ): Promise<void> => {
+    if (
+      !onDeletePost ||
+      !normalizedCurrentPseudonym ||
+      authorPseudonym.trim().toLowerCase() !== normalizedCurrentPseudonym ||
+      deletingFeedIdsRef.current[feedId] ||
+      deletingFeedIds[feedId]
+    ) {
+      return;
+    }
+
+    deletingFeedIdsRef.current[feedId] = true;
+    setDeletingFeedIds((prev) => ({
+      ...prev,
+      [feedId]: true
+    }));
+    setOptimisticallyDeletedIds((prev) => ({
+      ...prev,
+      [feedId]: true
+    }));
+
+    try {
+      const result: unknown = await Promise.resolve(onDeletePost(feedId));
+      if (
+        typeof result === "object" &&
+        result !== null &&
+        "success" in result &&
+        (result as { readonly success?: unknown }).success === false
+      ) {
+        const errMsg =
+          "error" in result &&
+          typeof (result as { readonly error?: unknown }).error === "string"
+            ? (result as { readonly error: string }).error
+            : "Unable to delete feed post.";
+        throw new Error(errMsg);
+      }
+    } catch (err: unknown) {
+      setOptimisticallyDeletedIds((prev) => {
+        const next = { ...prev };
+        delete next[feedId];
+        return next;
+      });
+      onError?.(err);
+    } finally {
+      deletingFeedIdsRef.current[feedId] = false;
+      setDeletingFeedIds((prev) => ({
+        ...prev,
+        [feedId]: false
+      }));
+    }
+  };
 
   const handleCheerPress = async (feedId: string): Promise<void> => {
     if (
@@ -73,7 +148,20 @@ export const AnonymizedFeedScreen: React.FC<AnonymizedFeedScreenProps> = ({
     }));
 
     try {
-      await Promise.resolve(onCheer?.(feedId));
+      const result: unknown = await Promise.resolve(onCheer?.(feedId));
+      if (
+        typeof result === "object" &&
+        result !== null &&
+        "success" in result &&
+        (result as { readonly success?: unknown }).success === false
+      ) {
+        const errMsg =
+          "error" in result &&
+          typeof (result as { readonly error?: unknown }).error === "string"
+            ? (result as { readonly error: string }).error
+            : "Unable to record peer cheer.";
+        throw new Error(errMsg);
+      }
     } catch (err: unknown) {
       if (isDuplicateCheerErr(err)) {
         cheeredRef.current[feedId] = true;
@@ -122,7 +210,7 @@ export const AnonymizedFeedScreen: React.FC<AnonymizedFeedScreenProps> = ({
       </View>
 
       <FlatList
-        data={items}
+        data={visibleItems}
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.listContent}
         ListEmptyComponent={
@@ -138,6 +226,12 @@ export const AnonymizedFeedScreen: React.FC<AnonymizedFeedScreenProps> = ({
           const cheerCount = cheerCountsByFeedId[item.id] ?? 0;
           const isCheered = Boolean(cheeredFeedIds[item.id] || cheeredMap[item.id]);
           const isSubmitting = Boolean(submittingFeedIds[item.id]);
+          const isDeleting = Boolean(deletingFeedIds[item.id]);
+          const isOwnPost = Boolean(
+            normalizedCurrentPseudonym &&
+              item.user_pseudonym.trim().toLowerCase() ===
+                normalizedCurrentPseudonym
+          );
           const avatar = getAvatarMeta(item.user_pseudonym);
 
           return (
@@ -193,35 +287,59 @@ export const AnonymizedFeedScreen: React.FC<AnonymizedFeedScreenProps> = ({
                 </Text>
               </View>
 
-              {/* Footer: Interactive Cheer Button with Instant Feedback */}
+              {/* Footer: Interactive Cheer Button & Own-Post Delete Action */}
               <View style={styles.cardFooter}>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={`Cheer for @${item.user_pseudonym}`}
-                  accessibilityState={{ disabled: isSubmitting || isCheered }}
-                  disabled={isSubmitting || isCheered}
-                  style={({ pressed }) => [
-                    styles.cheerButton,
-                    isCheered ? styles.cheerButtonActive : null,
-                    isSubmitting ? styles.cheerButtonDisabled : null,
-                    pressed ? styles.buttonPressed : null
-                  ]}
-                  onPress={() => {
-                    void handleCheerPress(item.id);
-                  }}
-                >
-                  <Text style={styles.cheerEmoji}>
-                    {isCheered ? "🎉" : "👏"}
-                  </Text>
-                  <Text
-                    style={[
-                      styles.cheerButtonText,
-                      isCheered ? styles.cheerTextActive : null
+                <View style={styles.footerActionsRow}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Cheer for @${item.user_pseudonym}`}
+                    accessibilityState={{ disabled: isSubmitting || isCheered }}
+                    disabled={isSubmitting || isCheered}
+                    style={({ pressed }) => [
+                      styles.cheerButton,
+                      isCheered ? styles.cheerButtonActive : null,
+                      isSubmitting ? styles.cheerButtonDisabled : null,
+                      pressed ? styles.buttonPressed : null
                     ]}
+                    onPress={() => {
+                      void handleCheerPress(item.id);
+                    }}
                   >
-                    {isCheered ? "Cheered ✓" : "Cheer"} ({cheerCount})
-                  </Text>
-                </Pressable>
+                    <Text style={styles.cheerEmoji}>
+                      {isCheered ? "🎉" : "👏"}
+                    </Text>
+                    <Text
+                      style={[
+                        styles.cheerButtonText,
+                        isCheered ? styles.cheerTextActive : null
+                      ]}
+                    >
+                      {isCheered ? "Cheered ✓" : "Cheer"} ({cheerCount})
+                    </Text>
+                  </Pressable>
+
+                  {isOwnPost && onDeletePost ? (
+                    <Pressable
+                      testID={`delete-feed-post-${item.id}`}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Delete post @${item.user_pseudonym}`}
+                      accessibilityState={{ disabled: isDeleting }}
+                      disabled={isDeleting}
+                      style={({ pressed }) => [
+                        styles.deleteButton,
+                        isDeleting ? styles.cheerButtonDisabled : null,
+                        pressed ? styles.buttonPressed : null
+                      ]}
+                      onPress={() => {
+                        void handleDeletePress(item.id, item.user_pseudonym);
+                      }}
+                    >
+                      <Text style={styles.deleteButtonText}>
+                        {isDeleting ? "Deleting..." : "Delete"}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
 
                 <Text style={styles.zkAudit}>
                   Zero Biometric Disclosure Guaranteed
@@ -387,6 +505,24 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
     paddingTop: 4
+  },
+  footerActionsRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8
+  },
+  deleteButton: {
+    backgroundColor: "rgba(239, 68, 68, 0.12)",
+    borderWidth: 1,
+    borderColor: "#EF4444",
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8
+  },
+  deleteButtonText: {
+    color: "#FCA5A5",
+    fontSize: 12,
+    fontWeight: "700"
   },
   cheerButton: {
     flexDirection: "row",
