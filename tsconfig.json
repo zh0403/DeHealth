@@ -22,8 +22,15 @@
   },
   "files": [],
   "references": [
-    { "path": "./shared" },
-    { "path": "./contracts" },
-    { "path": "./mobile" }
-  ]
+    {
+      "path": "./shared"
+    },
+    {
+      "path": "./contracts"
+    },
+    {
+      "path": "./mobile"
+    }
+  ],
+  "extends": "expo/tsconfig.base"
 }

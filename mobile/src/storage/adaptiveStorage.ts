@@ -21,6 +21,29 @@ import {
   VaultKeyUnavailableError
 } from "./vaultKeyProvider";
 
+const WALLET_NAMESPACE_REGEX = /^0x[a-fA-F0-9]{40}$/;
+
+export function normalizeWalletNamespace(
+  walletAddress: string | null | undefined
+): string | null {
+  if (typeof walletAddress !== "string") {
+    return null;
+  }
+  const trimmed = walletAddress.trim();
+  if (!WALLET_NAMESPACE_REGEX.test(trimmed)) {
+    return null;
+  }
+  return trimmed.toLowerCase();
+}
+
+export function makeScopedStorageKey(
+  baseKey: string,
+  walletAddress?: string | null
+): string {
+  const namespace = normalizeWalletNamespace(walletAddress);
+  return namespace ? `${baseKey}:${namespace}` : baseKey;
+}
+
 export const ADAPTIVE_STORAGE_KEYS = {
   USER_BIOMETRICS: "@dehealth/user_biometrics",
   ACTIVE_PLAN_CYCLE: "@dehealth/active_plan_cycle",
@@ -31,7 +54,9 @@ export const ADAPTIVE_STORAGE_KEYS = {
   DAILY_TELEMETRY_COMMITMENTS: "@dehealth/daily_telemetry_commitments",
   LAST_LOG_TIMESTAMP_MS: "@dehealth/last_log_timestamp_ms",
   DAILY_EPHEMERAL_LOG_BUFFER: "@dehealth/daily_ephemeral_log_buffer",
-  ONBOARDING_COMPLETED_ACCOUNTS: "@dehealth/onboarding_completed_accounts"
+  ONBOARDING_COMPLETED_ACCOUNTS: "@dehealth/onboarding_completed_accounts",
+  E2EE_SYNC_UPDATED_AT_MS: "@dehealth/e2ee_sync_updated_at_ms",
+  E2EE_CACHED_KEYS: "@dehealth/e2ee_cached_keys"
 } as const;
 
 export const STORAGE_KEYS = ADAPTIVE_STORAGE_KEYS;
@@ -176,6 +201,8 @@ const ephemeralQueueByAdapter = new WeakMap<
  */
 export class AdaptiveStorage {
   private readonly adapter: EncryptedStorageAdapter;
+  private walletNamespace: string | null = null;
+  private readonly touchedNamespaces = new Set<string>();
 
   /**
    * A vault secret is mandatory. There is deliberately no default: the secret
@@ -184,7 +211,8 @@ export class AdaptiveStorage {
    */
   constructor(
     adapterOrPassphrase: EncryptedStorageAdapter | string,
-    backend?: KeyValueStorageBackend
+    backend?: KeyValueStorageBackend,
+    initialWalletAddress?: string | null
   ) {
     if (adapterOrPassphrase instanceof EncryptedStorageAdapter) {
       this.adapter = adapterOrPassphrase;
@@ -195,6 +223,23 @@ export class AdaptiveStorage {
         "AdaptiveStorage requires a provisioned vault secret."
       );
     }
+    this.setWalletAddress(initialWalletAddress ?? null);
+  }
+
+  setWalletAddress(walletAddress: string | null | undefined): void {
+    const normalized = normalizeWalletNamespace(walletAddress);
+    this.walletNamespace = normalized;
+    if (normalized) {
+      this.touchedNamespaces.add(normalized);
+    }
+  }
+
+  getWalletAddress(): string | null {
+    return this.walletNamespace;
+  }
+
+  private scopedKey(baseKey: string): string {
+    return makeScopedStorageKey(baseKey, this.walletNamespace);
   }
 
   getAdapter(): EncryptedStorageAdapter {
@@ -206,7 +251,10 @@ export class AdaptiveStorage {
    */
   async saveUserBiometrics(biometrics: UserBiometrics): Promise<void> {
     const validated = UserBiometricsSchema.parse(biometrics);
-    await this.adapter.setEncryptedItem(ADAPTIVE_STORAGE_KEYS.USER_BIOMETRICS, validated);
+    await this.adapter.setEncryptedItem(
+      this.scopedKey(ADAPTIVE_STORAGE_KEYS.USER_BIOMETRICS),
+      validated
+    );
   }
 
   /**
@@ -215,7 +263,7 @@ export class AdaptiveStorage {
    */
   async getUserBiometrics(): Promise<UserBiometrics | null> {
     const raw = await this.adapter.getEncryptedItem<unknown>(
-      ADAPTIVE_STORAGE_KEYS.USER_BIOMETRICS
+      this.scopedKey(ADAPTIVE_STORAGE_KEYS.USER_BIOMETRICS)
     );
     if (raw === null || raw === undefined) {
       return null;
@@ -229,7 +277,10 @@ export class AdaptiveStorage {
    */
   async saveActivePlanCycle(cycle: AdaptivePlanCycle): Promise<void> {
     const validated = AdaptivePlanCycleSchema.parse(cycle);
-    await this.adapter.setEncryptedItem(ADAPTIVE_STORAGE_KEYS.ACTIVE_PLAN_CYCLE, validated);
+    await this.adapter.setEncryptedItem(
+      this.scopedKey(ADAPTIVE_STORAGE_KEYS.ACTIVE_PLAN_CYCLE),
+      validated
+    );
   }
 
   /**
@@ -237,7 +288,7 @@ export class AdaptiveStorage {
    */
   async getActivePlanCycle(): Promise<AdaptivePlanCycle | null> {
     const raw = await this.adapter.getEncryptedItem<unknown>(
-      ADAPTIVE_STORAGE_KEYS.ACTIVE_PLAN_CYCLE
+      this.scopedKey(ADAPTIVE_STORAGE_KEYS.ACTIVE_PLAN_CYCLE)
     );
     if (raw === null || raw === undefined) {
       return null;
@@ -263,7 +314,24 @@ export class AdaptiveStorage {
     }
 
     updated.sort((a, b) => a.timestampMs - b.timestampMs);
-    await this.adapter.setEncryptedItem(ADAPTIVE_STORAGE_KEYS.WEIGHT_LOGS, updated);
+    await this.adapter.setEncryptedItem(
+      this.scopedKey(ADAPTIVE_STORAGE_KEYS.WEIGHT_LOGS),
+      updated
+    );
+  }
+
+  /**
+   * Replaces all weight logs for the active wallet namespace atomically
+   * after sorting and validating each entry.
+   */
+  async replaceWeightLogs(entries: readonly WeightLogEntry[]): Promise<void> {
+    const validated = entries
+      .map((entry) => WeightLogEntrySchema.parse(entry))
+      .sort((a, b) => a.timestampMs - b.timestampMs);
+    await this.adapter.setEncryptedItem(
+      this.scopedKey(ADAPTIVE_STORAGE_KEYS.WEIGHT_LOGS),
+      validated
+    );
   }
 
   /**
@@ -271,7 +339,7 @@ export class AdaptiveStorage {
    */
   async getWeightLogs(): Promise<WeightLogEntry[]> {
     const raw = await this.adapter.getEncryptedItem<unknown>(
-      ADAPTIVE_STORAGE_KEYS.WEIGHT_LOGS
+      this.scopedKey(ADAPTIVE_STORAGE_KEYS.WEIGHT_LOGS)
     );
     if (!Array.isArray(raw)) {
       return [];
@@ -308,7 +376,7 @@ export class AdaptiveStorage {
     }
 
     await this.adapter.setEncryptedItem(
-      ADAPTIVE_STORAGE_KEYS.DAILY_COMPLETION_STATE,
+      this.scopedKey(ADAPTIVE_STORAGE_KEYS.DAILY_COMPLETION_STATE),
       updated
     );
   }
@@ -318,7 +386,7 @@ export class AdaptiveStorage {
    */
   async getDailyTaskCompletion(): Promise<Record<string, boolean>> {
     const raw = await this.adapter.getEncryptedItem<unknown>(
-      ADAPTIVE_STORAGE_KEYS.DAILY_COMPLETION_STATE
+      this.scopedKey(ADAPTIVE_STORAGE_KEYS.DAILY_COMPLETION_STATE)
     );
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
       return {};
@@ -343,11 +411,34 @@ export class AdaptiveStorage {
     const key = makeDailyProofSignedKey(cycleId, dayIndex);
     const existing = await this.getDailyTaskCompletion();
     await this.adapter.setEncryptedItem(
-      ADAPTIVE_STORAGE_KEYS.DAILY_COMPLETION_STATE,
+      this.scopedKey(ADAPTIVE_STORAGE_KEYS.DAILY_COMPLETION_STATE),
       {
         ...existing,
         [key]: signed
       }
+    );
+  }
+
+  /**
+   * Merges a restored `daily_proof_signed:*` map into the active wallet's
+   * encrypted completion state without overwriting unrelated entries.
+   */
+  async saveDailyProofSignedMap(
+    proofSignedMap: Readonly<Record<string, boolean>>
+  ): Promise<void> {
+    const existing = await this.getDailyTaskCompletion();
+    const merged: Record<string, boolean> = { ...existing };
+    for (const [key, value] of Object.entries(proofSignedMap)) {
+      if (
+        key.startsWith(DAILY_PROOF_SIGNED_KEY_PREFIX) &&
+        typeof value === "boolean"
+      ) {
+        merged[key] = value;
+      }
+    }
+    await this.adapter.setEncryptedItem(
+      this.scopedKey(ADAPTIVE_STORAGE_KEYS.DAILY_COMPLETION_STATE),
+      merged
     );
   }
 
@@ -387,7 +478,7 @@ export class AdaptiveStorage {
     const validatedHash = Bytes32Schema.parse(telemetryHash).toLowerCase() as Bytes32;
     const existing = await this.readDailyTelemetryCommitments();
     await this.adapter.setEncryptedItem(
-      ADAPTIVE_STORAGE_KEYS.DAILY_TELEMETRY_COMMITMENTS,
+      this.scopedKey(ADAPTIVE_STORAGE_KEYS.DAILY_TELEMETRY_COMMITMENTS),
       {
         ...existing,
         [key]: validatedHash
@@ -409,7 +500,7 @@ export class AdaptiveStorage {
 
   private async readDailyTelemetryCommitments(): Promise<Record<string, Bytes32>> {
     const raw = await this.adapter.getEncryptedItem<unknown>(
-      ADAPTIVE_STORAGE_KEYS.DAILY_TELEMETRY_COMMITMENTS
+      this.scopedKey(ADAPTIVE_STORAGE_KEYS.DAILY_TELEMETRY_COMMITMENTS)
     );
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
       return {};
@@ -429,7 +520,7 @@ export class AdaptiveStorage {
    */
   async getPlanHistory(): Promise<AdaptivePlanCycle[]> {
     const raw = await this.adapter.getEncryptedItem<unknown>(
-      ADAPTIVE_STORAGE_KEYS.PLAN_HISTORY
+      this.scopedKey(ADAPTIVE_STORAGE_KEYS.PLAN_HISTORY)
     );
     if (!Array.isArray(raw)) {
       return [];
@@ -450,7 +541,10 @@ export class AdaptiveStorage {
    */
   async savePlanHistory(history: AdaptivePlanCycle[]): Promise<void> {
     const validated = history.map((c) => AdaptivePlanCycleSchema.parse(c));
-    await this.adapter.setEncryptedItem(ADAPTIVE_STORAGE_KEYS.PLAN_HISTORY, validated);
+    await this.adapter.setEncryptedItem(
+      this.scopedKey(ADAPTIVE_STORAGE_KEYS.PLAN_HISTORY),
+      validated
+    );
   }
 
   /**
@@ -461,10 +555,13 @@ export class AdaptiveStorage {
     const hash = Bytes32Schema.parse(telemetryHash).toLowerCase();
     const validatedSalt = Bytes32Schema.parse(salt);
     const existing = await this.readTelemetrySalts();
-    await this.adapter.setEncryptedItem(ADAPTIVE_STORAGE_KEYS.TELEMETRY_SALTS, {
-      ...existing,
-      [hash]: validatedSalt
-    });
+    await this.adapter.setEncryptedItem(
+      this.scopedKey(ADAPTIVE_STORAGE_KEYS.TELEMETRY_SALTS),
+      {
+        ...existing,
+        [hash]: validatedSalt
+      }
+    );
   }
 
   /**
@@ -478,7 +575,7 @@ export class AdaptiveStorage {
 
   private async readTelemetrySalts(): Promise<Record<string, Bytes32>> {
     const raw = await this.adapter.getEncryptedItem<unknown>(
-      ADAPTIVE_STORAGE_KEYS.TELEMETRY_SALTS
+      this.scopedKey(ADAPTIVE_STORAGE_KEYS.TELEMETRY_SALTS)
     );
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
       return {};
@@ -506,7 +603,7 @@ export class AdaptiveStorage {
       throw new Error("lastLogTimestampMs must be a positive finite number");
     }
     await this.adapter.setEncryptedItem(
-      ADAPTIVE_STORAGE_KEYS.LAST_LOG_TIMESTAMP_MS,
+      this.scopedKey(ADAPTIVE_STORAGE_KEYS.LAST_LOG_TIMESTAMP_MS),
       timestampMs
     );
   }
@@ -517,7 +614,7 @@ export class AdaptiveStorage {
    */
   async getLastLogTimestampMs(): Promise<number | null> {
     const raw = await this.adapter.getEncryptedItem<unknown>(
-      ADAPTIVE_STORAGE_KEYS.LAST_LOG_TIMESTAMP_MS
+      this.scopedKey(ADAPTIVE_STORAGE_KEYS.LAST_LOG_TIMESTAMP_MS)
     );
     if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) {
       return null;
@@ -648,6 +745,51 @@ export class AdaptiveStorage {
   }
 
   /**
+   * Removes a single food log entry by `entryId` from the active day's encrypted
+   * buffer. Serialized through the per-adapter FIFO promise queue.
+   */
+  async removeEphemeralFoodLog(
+    entryId: string
+  ): Promise<DailyEphemeralLogBuffer | null> {
+    if (typeof entryId !== "string" || entryId.trim().length === 0) {
+      throw new Error("entryId must be a non-empty string");
+    }
+    const targetId = entryId.trim();
+    return this.enqueueEphemeralBufferOp(async () => {
+      const existing = await this.readDailyEphemeralLogBufferRaw();
+      if (!existing) {
+        return null;
+      }
+      const nextFoodLogs = existing.foodLogs.filter(
+        (item) => item.id !== targetId
+      );
+      return this.persistEphemeralBufferRaw({
+        ...existing,
+        foodLogs: nextFoodLogs,
+        updatedAtMs: Math.max(Date.now(), existing.updatedAtMs)
+      });
+    });
+  }
+
+  /**
+   * Clears manual/ephemeral step log entries from the active day's encrypted
+   * buffer (e.g. when the user taps Reapply on the manual step counter).
+   */
+  async clearEphemeralStepLogs(): Promise<DailyEphemeralLogBuffer | null> {
+    return this.enqueueEphemeralBufferOp(async () => {
+      const existing = await this.readDailyEphemeralLogBufferRaw();
+      if (!existing) {
+        return null;
+      }
+      return this.persistEphemeralBufferRaw({
+        ...existing,
+        stepLogs: [],
+        updatedAtMs: Math.max(Date.now(), existing.updatedAtMs)
+      });
+    });
+  }
+
+  /**
    * Purges ONLY the daily ephemeral raw log buffer, leaving proofSignedMap and
    * completion receipts intact.
    * Serialized through the per-adapter FIFO promise queue.
@@ -681,7 +823,7 @@ export class AdaptiveStorage {
 
   private async readDailyEphemeralLogBufferRaw(): Promise<DailyEphemeralLogBuffer | null> {
     const raw = await this.adapter.getEncryptedItem<unknown>(
-      ADAPTIVE_STORAGE_KEYS.DAILY_EPHEMERAL_LOG_BUFFER
+      this.scopedKey(ADAPTIVE_STORAGE_KEYS.DAILY_EPHEMERAL_LOG_BUFFER)
     );
     if (raw === null || raw === undefined) {
       return null;
@@ -692,7 +834,7 @@ export class AdaptiveStorage {
 
   private async purgeDailyEphemeralLogBufferRaw(): Promise<void> {
     await this.adapter.removeEncryptedItem(
-      ADAPTIVE_STORAGE_KEYS.DAILY_EPHEMERAL_LOG_BUFFER
+      this.scopedKey(ADAPTIVE_STORAGE_KEYS.DAILY_EPHEMERAL_LOG_BUFFER)
     );
   }
 
@@ -701,7 +843,7 @@ export class AdaptiveStorage {
   ): Promise<DailyEphemeralLogBuffer> {
     const validated = DailyEphemeralLogBufferSchema.parse(buffer);
     await this.adapter.setEncryptedItem(
-      ADAPTIVE_STORAGE_KEYS.DAILY_EPHEMERAL_LOG_BUFFER,
+      this.scopedKey(ADAPTIVE_STORAGE_KEYS.DAILY_EPHEMERAL_LOG_BUFFER),
       validated
     );
     return validated;
@@ -783,13 +925,128 @@ export class AdaptiveStorage {
   }
 
   /**
-   * Completely removes all adaptive storage keys, resetting local state.
+   * Persists the timestamp (ms) of the latest local/cloud E2EE vault snapshot
+   * for the active wallet namespace.
+   */
+  async saveE2eeSyncUpdatedAtMs(updatedAtMs: number): Promise<void> {
+    if (!Number.isFinite(updatedAtMs) || updatedAtMs <= 0) {
+      throw new Error("updatedAtMs must be a positive finite number");
+    }
+    await this.adapter.setEncryptedItem(
+      this.scopedKey(ADAPTIVE_STORAGE_KEYS.E2EE_SYNC_UPDATED_AT_MS),
+      updatedAtMs
+    );
+  }
+
+  /**
+   * Returns the latest persisted E2EE snapshot timestamp (ms) for the active wallet namespace.
+   */
+  async getE2eeSyncUpdatedAtMs(): Promise<number | null> {
+    const raw = await this.adapter.getEncryptedItem<unknown>(
+      this.scopedKey(ADAPTIVE_STORAGE_KEYS.E2EE_SYNC_UPDATED_AT_MS)
+    );
+    if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) {
+      return null;
+    }
+    return raw;
+  }
+
+  /**
+   * Caches the derived E2EE AES-256-GCM key locally inside the device enclave
+   * for `walletAddress` so external wallet signers are not re-prompted on every write.
+   * This cache never leaves encrypted device storage.
+   */
+  async saveCachedE2eeVaultKey(
+    walletAddress: string,
+    keyHex: Bytes32
+  ): Promise<void> {
+    const ns = normalizeWalletNamespace(walletAddress);
+    if (!ns) {
+      throw new Error("Invalid walletAddress for E2EE vault key cache");
+    }
+    const validatedKey = Bytes32Schema.parse(keyHex);
+    const existing = await this.readCachedE2eeVaultKeys();
+    await this.adapter.setEncryptedItem(
+      ADAPTIVE_STORAGE_KEYS.E2EE_CACHED_KEYS,
+      {
+        ...existing,
+        [ns]: validatedKey
+      }
+    );
+  }
+
+  /**
+   * Retrieves a previously derived local E2EE key for `walletAddress`, or null if absent.
+   */
+  async getCachedE2eeVaultKey(walletAddress: string): Promise<Bytes32 | null> {
+    const ns = normalizeWalletNamespace(walletAddress);
+    if (!ns) {
+      return null;
+    }
+    const existing = await this.readCachedE2eeVaultKeys();
+    return existing[ns] ?? null;
+  }
+
+  /**
+   * Evicts a cached E2EE vault key for `walletAddress` (e.g. when a stale key
+   * fails AES-GCM tag verification and a fresh wallet signature is required).
+   */
+  async clearCachedE2eeVaultKey(walletAddress: string): Promise<void> {
+    const ns = normalizeWalletNamespace(walletAddress);
+    if (!ns) {
+      return;
+    }
+    const existing = await this.readCachedE2eeVaultKeys();
+    if (!(ns in existing)) {
+      return;
+    }
+    const remaining: Record<string, Bytes32> = {};
+    for (const [k, v] of Object.entries(existing)) {
+      if (k !== ns) {
+        remaining[k] = v;
+      }
+    }
+    if (Object.keys(remaining).length === 0) {
+      await this.adapter.removeEncryptedItem(
+        ADAPTIVE_STORAGE_KEYS.E2EE_CACHED_KEYS
+      );
+      return;
+    }
+    await this.adapter.setEncryptedItem(
+      ADAPTIVE_STORAGE_KEYS.E2EE_CACHED_KEYS,
+      remaining
+    );
+  }
+
+  private async readCachedE2eeVaultKeys(): Promise<Record<string, Bytes32>> {
+    const raw = await this.adapter.getEncryptedItem<unknown>(
+      ADAPTIVE_STORAGE_KEYS.E2EE_CACHED_KEYS
+    );
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+      return {};
+    }
+    const result: Record<string, Bytes32> = {};
+    for (const [k, v] of Object.entries(raw)) {
+      const parsed = Bytes32Schema.safeParse(v);
+      if (parsed.success) {
+        result[k] = parsed.data;
+      }
+    }
+    return result;
+  }
+
+  /**
+   * Completely removes all adaptive storage keys (unscoped base keys and any touched
+   * wallet-namespaced keys), resetting local state.
    */
   async clearAllAdaptiveData(): Promise<void> {
     await this.enqueueEphemeralBufferOp(async () => {
       const allKeys = Object.values(ADAPTIVE_STORAGE_KEYS);
       for (const key of allKeys) {
         await this.adapter.removeEncryptedItem(key);
+        for (const ns of this.touchedNamespaces) {
+          await this.adapter.removeEncryptedItem(`${key}:${ns}`);
+        }
       }
     });
   }
@@ -805,6 +1062,34 @@ export class AdaptiveStorage {
 // ---------------------------------------------------------------------------
 let defaultAdaptiveStorage: AdaptiveStorage | null = null;
 let initializationPromise: Promise<AdaptiveStorage> | null = null;
+let activeWalletNamespace: string | null = null;
+const knownRuntimeWalletNamespaces = new Set<string>();
+
+/**
+ * Sets the active wallet namespace (`0x...` lowercase or `null`) used to isolate
+ * per-wallet vault records (`<key>:<walletAddress.toLowerCase()>`).
+ */
+export function setActiveAdaptiveWalletAddress(
+  walletAddress: string | null | undefined
+): void {
+  const normalized = normalizeWalletNamespace(walletAddress);
+  activeWalletNamespace = normalized;
+  if (normalized) {
+    knownRuntimeWalletNamespaces.add(normalized);
+  }
+  if (defaultAdaptiveStorage) {
+    defaultAdaptiveStorage.setWalletAddress(normalized);
+  }
+}
+
+/**
+ * Returns the active normalized wallet namespace, or null if unauthenticated/unscoped.
+ */
+export function getActiveAdaptiveWalletAddress(): string | null {
+  return defaultAdaptiveStorage
+    ? defaultAdaptiveStorage.getWalletAddress()
+    : activeWalletNamespace;
+}
 
 /**
  * Provisions the per-install vault secret (generating it on first launch) and
@@ -816,17 +1101,21 @@ export function initializeAdaptiveStorage(
   backend?: KeyValueStorageBackend
 ): Promise<AdaptiveStorage> {
   if (defaultAdaptiveStorage) {
+    defaultAdaptiveStorage.setWalletAddress(activeWalletNamespace);
     return Promise.resolve(defaultAdaptiveStorage);
   }
   if (initializationPromise) {
     return initializationPromise;
   }
 
-  const pending = (async (): Promise<AdaptiveStorage> => {
+  let pending!: Promise<AdaptiveStorage>;
+  pending = (async (): Promise<AdaptiveStorage> => {
     const store = keyStore ?? (await createPlatformKeyStore());
     const secret = await provisionVaultSecret(store);
-    const storage = new AdaptiveStorage(secret, backend);
-    defaultAdaptiveStorage = storage;
+    const storage = new AdaptiveStorage(secret, backend, activeWalletNamespace);
+    if (initializationPromise === pending) {
+      defaultAdaptiveStorage = storage;
+    }
     return storage;
   })();
 
@@ -853,6 +1142,7 @@ export function getAdaptiveStorage(): AdaptiveStorage {
 
 export function setAdaptiveStorage(storage: AdaptiveStorage): void {
   defaultAdaptiveStorage = storage;
+  defaultAdaptiveStorage.setWalletAddress(activeWalletNamespace);
   initializationPromise = null;
 }
 
@@ -866,10 +1156,14 @@ export function setAdaptiveStorageAdapter(adapter: EncryptedStorageAdapter): voi
 export function resetAdaptiveStorage(): void {
   defaultAdaptiveStorage = null;
   initializationPromise = null;
+  activeWalletNamespace = null;
+  knownRuntimeWalletNamespaces.clear();
 }
 
 async function resolveStorage(): Promise<AdaptiveStorage> {
-  return defaultAdaptiveStorage ?? initializeAdaptiveStorage();
+  const storage = defaultAdaptiveStorage ?? (await initializeAdaptiveStorage());
+  storage.setWalletAddress(activeWalletNamespace);
+  return storage;
 }
 
 // Standalone convenience functions bound to the process-wide instance
@@ -1015,6 +1309,16 @@ export async function recordEphemeralStepLog(params: {
   return (await resolveStorage()).recordEphemeralStepLog(params);
 }
 
+export async function removeEphemeralFoodLog(
+  entryId: string
+): Promise<DailyEphemeralLogBuffer | null> {
+  return (await resolveStorage()).removeEphemeralFoodLog(entryId);
+}
+
+export async function clearEphemeralStepLogs(): Promise<DailyEphemeralLogBuffer | null> {
+  return (await resolveStorage()).clearEphemeralStepLogs();
+}
+
 export async function purgeDailyEphemeralLogBuffer(): Promise<void> {
   return (await resolveStorage()).purgeDailyEphemeralLogBuffer();
 }
@@ -1045,17 +1349,69 @@ export async function hasCompletedOnboardingForAccount(
   return (await resolveStorage()).hasCompletedOnboardingForAccount(accountId);
 }
 
+export async function replaceWeightLogs(
+  entries: readonly WeightLogEntry[]
+): Promise<void> {
+  return (await resolveStorage()).replaceWeightLogs(entries);
+}
+
+export async function saveDailyProofSignedMap(
+  proofSignedMap: Readonly<Record<string, boolean>>
+): Promise<void> {
+  return (await resolveStorage()).saveDailyProofSignedMap(proofSignedMap);
+}
+
+export async function saveE2eeSyncUpdatedAtMs(updatedAtMs: number): Promise<void> {
+  return (await resolveStorage()).saveE2eeSyncUpdatedAtMs(updatedAtMs);
+}
+
+export async function getE2eeSyncUpdatedAtMs(): Promise<number | null> {
+  return (await resolveStorage()).getE2eeSyncUpdatedAtMs();
+}
+
+export async function saveCachedE2eeVaultKey(
+  walletAddress: string,
+  keyHex: Bytes32
+): Promise<void> {
+  return (await resolveStorage()).saveCachedE2eeVaultKey(walletAddress, keyHex);
+}
+
+export async function getCachedE2eeVaultKey(
+  walletAddress: string
+): Promise<Bytes32 | null> {
+  return (await resolveStorage()).getCachedE2eeVaultKey(walletAddress);
+}
+
+export async function clearCachedE2eeVaultKey(
+  walletAddress: string
+): Promise<void> {
+  return (await resolveStorage()).clearCachedE2eeVaultKey(walletAddress);
+}
+
 /**
- * Directly removes all adaptive storage keys from the underlying storage backend
- * without requiring a valid vault key (used during vault reset recovery).
+ * Directly removes all adaptive storage keys (including any wallet-scoped keys)
+ * from the underlying storage backend without requiring a valid vault key
+ * (used during vault reset recovery).
  */
 export async function purgeAdaptiveStorageKeys(
-  backend?: KeyValueStorageBackend
+  backend?: KeyValueStorageBackend,
+  walletAddress?: string | null
 ): Promise<void> {
   const targetBackend =
     backend ?? (AsyncStorage as unknown as KeyValueStorageBackend);
+  const namespaces = new Set<string>(knownRuntimeWalletNamespaces);
+  const explicitNs = normalizeWalletNamespace(walletAddress);
+  if (explicitNs) {
+    namespaces.add(explicitNs);
+  }
+  if (activeWalletNamespace) {
+    namespaces.add(activeWalletNamespace);
+  }
   for (const key of Object.values(ADAPTIVE_STORAGE_KEYS)) {
     await targetBackend.removeItem(key);
+    for (const ns of namespaces) {
+      await targetBackend.removeItem(`${key}:${ns}`);
+    }
   }
   resetAdaptiveStorage();
 }

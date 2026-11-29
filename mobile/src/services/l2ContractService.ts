@@ -8,10 +8,12 @@ import {
   concat,
   Contract,
   ContractRunner,
+  FetchRequest,
   formatEther,
   getBytes,
   JsonRpcProvider,
   keccak256,
+  Network,
   parseEther,
   Provider,
   Signer,
@@ -97,10 +99,29 @@ export const DEFAULT_INSUFFICIENT_GAS_MESSAGE =
 
 export const DEFAULT_ARBITRUM_SEPOLIA_FALLBACK_RPC_URLS: readonly string[] =
   Object.freeze([
+    "https://sepolia-rollup.arbitrum.io/rpc",
     "https://arbitrum-sepolia-rpc.publicnode.com",
-    "https://arbitrum-sepolia.drpc.org",
-    "https://sepolia-rollup.arbitrum.io/rpc"
+    "https://arbitrum-sepolia.drpc.org"
   ]);
+
+const RPC_REQUEST_TIMEOUT_MS = 10_000;
+const ARBITRUM_SEPOLIA_STATIC_NETWORK = Network.from(ARBITRUM_SEPOLIA_CHAIN_ID);
+
+/**
+ * Identifies unauthenticated public Tenderly gateways (e.g.
+ * `https://arbitrum-sepolia.gateway.tenderly.co/`) that aggressively return
+ * HTTP 429 so healthy public Arbitrum Sepolia RPCs are attempted first.
+ */
+export function isPublicRateLimitedGatewayUrl(rpcUrl: string): boolean {
+  try {
+    const parsed = new URL(rpcUrl.trim());
+    const host = parsed.hostname.toLowerCase();
+    const path = parsed.pathname.replace(/\/+$/, "");
+    return host === "arbitrum-sepolia.gateway.tenderly.co" && path === "";
+  } catch {
+    return false;
+  }
+}
 
 export const DEFAULT_RPC_RATE_LIMIT_MESSAGE =
   "Arbitrum Sepolia RPC rate limit reached (HTTP 429). Please retry in a moment or configure a dedicated EXPO_PUBLIC_ARBITRUM_SEPOLIA_RPC_URL.";
@@ -246,7 +267,10 @@ export interface RewardGateProofArg {
 
 export interface RewardGateClaimTxResponse {
   readonly hash: string;
-  readonly wait: () => Promise<{ readonly hash?: string; readonly status?: number } | null>;
+  readonly wait: (
+    confirms?: number,
+    timeout?: number
+  ) => Promise<{ readonly hash?: string; readonly status?: number | null } | null>;
 }
 
 export interface RewardGateClaimMethod {
@@ -291,6 +315,10 @@ let customFallbackRpcUrls: readonly string[] | undefined = undefined;
 let customProviderFactory: ((rpcUrl: string) => Provider) | null = null;
 let customRetryDelay: ((ms: number) => Promise<void>) | null = null;
 let activeRpcIndex = 0;
+const cachedProvidersByUrl = new Map<string, Provider>();
+const inFlightNonceRequests = new Map<string, Promise<bigint>>();
+const inFlightTokenBalanceRequests = new Map<string, Promise<string>>();
+const inFlightNativeEthBalanceRequests = new Map<string, Promise<string>>();
 
 /**
  * Injects a custom Provider (used for mocking during unit testing).
@@ -338,6 +366,7 @@ export function setL2ProviderFactoryForTesting(
   factory: ((rpcUrl: string) => Provider) | null
 ): void {
   customProviderFactory = factory;
+  cachedProvidersByUrl.clear();
 }
 
 /**
@@ -361,6 +390,10 @@ export function resetL2Config(): void {
   customProviderFactory = null;
   customRetryDelay = null;
   activeRpcIndex = 0;
+  cachedProvidersByUrl.clear();
+  inFlightNonceRequests.clear();
+  inFlightTokenBalanceRequests.clear();
+  inFlightNativeEthBalanceRequests.clear();
 }
 
 /**
@@ -398,10 +431,13 @@ export function getL2RpcUrls(): readonly string[] {
 
   const fallbacks =
     customFallbackRpcUrls ?? DEFAULT_ARBITRUM_SEPOLIA_FALLBACK_RPC_URLS;
+  const rawOrder = isPublicRateLimitedGatewayUrl(primaryUrl)
+    ? [...fallbacks, primaryUrl]
+    : [primaryUrl, ...fallbacks];
   const seen = new Set<string>();
   const ordered: string[] = [];
 
-  for (const candidate of [primaryUrl, ...fallbacks]) {
+  for (const candidate of rawOrder) {
     const trimmed = candidate.trim();
     if (trimmed.length > 0 && !seen.has(trimmed)) {
       seen.add(trimmed);
@@ -414,9 +450,26 @@ export function getL2RpcUrls(): readonly string[] {
 
 function createProviderForUrl(rpcUrl: string): Provider | null {
   try {
-    return customProviderFactory
-      ? customProviderFactory(rpcUrl)
-      : new JsonRpcProvider(rpcUrl);
+    if (customProviderFactory) {
+      return customProviderFactory(rpcUrl);
+    }
+    const cached = cachedProvidersByUrl.get(rpcUrl);
+    if (cached) {
+      return cached;
+    }
+    // Use staticNetwork + maxAttempts: 1 + bounded timeout so ethers v6 never
+    // enters an infinite `_detectNetwork()` retry loop or internal 429 throttle
+    // stall; HTTP 429 / timeout errors fail fast into executeWithRpcResilience.
+    const fetchReq = new FetchRequest(rpcUrl);
+    fetchReq.timeout = RPC_REQUEST_TIMEOUT_MS;
+    fetchReq.setThrottleParams({ maxAttempts: 1 });
+    const provider = new JsonRpcProvider(
+      fetchReq,
+      ARBITRUM_SEPOLIA_STATIC_NETWORK,
+      { staticNetwork: ARBITRUM_SEPOLIA_STATIC_NETWORK }
+    );
+    cachedProvidersByUrl.set(rpcUrl, provider);
+    return provider;
   } catch {
     return null;
   }
@@ -543,31 +596,144 @@ export async function executeWithRpcResilience<T>(
   throw new Error("All Arbitrum Sepolia RPC endpoints failed.");
 }
 
+const TX_RECEIPT_TIMEOUT_MS = 45_000;
+const RECEIPT_POLL_INTERVAL_MS = 2_000;
+const RECEIPT_POLL_MAX_STEPS = 6;
+
+interface TxReceiptLike {
+  readonly hash?: string;
+  readonly status?: number | null;
+}
+
+function isReceiptTimeoutError(err: unknown): boolean {
+  if (typeof err === "object" && err !== null && "code" in err) {
+    const code = (err as { readonly code?: unknown }).code;
+    if (code === "TIMEOUT") {
+      return true;
+    }
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return /timed?\s*out/i.test(msg);
+}
+
+async function waitForTxWaitWithTimeout(
+  tx: RewardGateClaimTxResponse,
+  timeoutMs: number
+): Promise<TxReceiptLike | null> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      tx.wait(1, timeoutMs),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(
+            new Error(
+              `Timed out after ${Math.round(timeoutMs / 1000)}s waiting for Arbitrum Sepolia transaction receipt.`
+            )
+          );
+        }, timeoutMs);
+      })
+    ]);
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  }
+}
+
+async function pollReceiptAcrossFailoverRpcs(
+  txHash: string
+): Promise<TxReceiptLike | null> {
+  if (!/^0x[0-9a-fA-F]{64}$/.test(txHash)) {
+    return null;
+  }
+
+  for (let step = 0; step < RECEIPT_POLL_MAX_STEPS; step++) {
+    const receipt = await executeWithRpcResilience(async (activeProvider) => {
+      if (typeof activeProvider.getTransactionReceipt !== "function") {
+        return null;
+      }
+      return (await activeProvider.getTransactionReceipt(
+        txHash
+      )) as TxReceiptLike | null;
+    });
+    if (receipt) {
+      return receipt;
+    }
+    if (step < RECEIPT_POLL_MAX_STEPS - 1) {
+      await waitRetryDelay(RECEIPT_POLL_INTERVAL_MS);
+    }
+  }
+
+  return null;
+}
+
 async function waitForTxReceiptWithRetry(
   tx: RewardGateClaimTxResponse
 ): Promise<{ readonly hash?: string; readonly status?: number } | null> {
   let totalAttempts = 0;
+  let lastTimeoutErr: unknown = null;
+
   for (let attempt = 0; attempt <= RPC_MAX_RETRIES_PER_ENDPOINT; attempt++) {
     totalAttempts += 1;
     try {
-      return await tx.wait();
+      const receipt = await waitForTxWaitWithTimeout(tx, TX_RECEIPT_TIMEOUT_MS);
+      if (receipt) {
+        if (receipt.status === 0) {
+          throw new Error(
+            `On-chain proof transaction reverted (tx: ${receipt.hash ?? tx.hash}).`
+          );
+        }
+        return {
+          hash: receipt.hash,
+          status: receipt.status ?? undefined
+        };
+      }
+      lastTimeoutErr = new Error(
+        `Transaction receipt unavailable after confirmation wait (tx: ${tx.hash}).`
+      );
+      break;
     } catch (err: unknown) {
-      if (!isRateLimitRpcError(err)) {
-        throw err;
+      if (isRateLimitRpcError(err)) {
+        if (attempt < RPC_MAX_RETRIES_PER_ENDPOINT) {
+          const delayMs = Math.min(
+            RPC_MAX_DELAY_MS,
+            RPC_BASE_DELAY_MS * 2 ** attempt
+          );
+          await waitRetryDelay(delayMs);
+          continue;
+        }
+        break;
       }
-      if (attempt < RPC_MAX_RETRIES_PER_ENDPOINT) {
-        const delayMs = Math.min(
-          RPC_MAX_DELAY_MS,
-          RPC_BASE_DELAY_MS * 2 ** attempt
-        );
-        await waitRetryDelay(delayMs);
-      } else {
-        throw new RpcRateLimitError(DEFAULT_RPC_RATE_LIMIT_MESSAGE, {
-          attempts: totalAttempts
-        });
+      if (isReceiptTimeoutError(err)) {
+        lastTimeoutErr = err;
+        break;
       }
+      throw err;
     }
   }
+
+  if (tx.hash && /^0x[0-9a-fA-F]{64}$/.test(tx.hash)) {
+    const polledReceipt = await pollReceiptAcrossFailoverRpcs(tx.hash);
+    if (polledReceipt) {
+      if (polledReceipt.status === 0) {
+        throw new Error(
+          `On-chain proof transaction reverted (tx: ${polledReceipt.hash ?? tx.hash}).`
+        );
+      }
+      return {
+        hash: polledReceipt.hash,
+        status: polledReceipt.status ?? undefined
+      };
+    }
+  }
+
+  if (lastTimeoutErr !== null) {
+    throw new Error(
+      `Arbitrum Sepolia confirmation timed out before receipt was found (tx: ${tx.hash}). Please verify the transaction in your wallet before retrying.`
+    );
+  }
+
   throw new RpcRateLimitError(DEFAULT_RPC_RATE_LIMIT_MESSAGE, {
     attempts: totalAttempts
   });
@@ -642,17 +808,38 @@ export async function fetchOnChainNonce(
     return fallback;
   }
 
-  try {
-    const gateAddress = getRewardGateAddress();
-    if (!gateAddress) {
+  const gateAddress = getRewardGateAddress();
+  if (!gateAddress) {
+    return fallback;
+  }
+
+  const cacheKey = `${gateAddress.toLowerCase()}:${userAddress.toLowerCase()}`;
+  const existing = inFlightNonceRequests.get(cacheKey);
+  if (existing) {
+    return existing;
+  }
+
+  const pending = (async (): Promise<bigint> => {
+    try {
+      return await executeWithRpcResilience(async (provider) =>
+        BigInt(
+          String(
+            await getRewardGateContract(gateAddress, provider).nonces(userAddress)
+          )
+        )
+      );
+    } catch {
       return fallback;
     }
+  })();
 
-    return await executeWithRpcResilience(async (provider) =>
-      BigInt(String(await getRewardGateContract(gateAddress, provider).nonces(userAddress)))
-    );
-  } catch {
-    return fallback;
+  inFlightNonceRequests.set(cacheKey, pending);
+  try {
+    return await pending;
+  } finally {
+    if (inFlightNonceRequests.get(cacheKey) === pending) {
+      inFlightNonceRequests.delete(cacheKey);
+    }
   }
 }
 
@@ -734,14 +921,32 @@ export async function fetchTokenBalance(
     return fallback;
   }
 
+  const cacheKey = `${tokenAddress.toLowerCase()}:${userAddress.toLowerCase()}`;
+  const existing = inFlightTokenBalanceRequests.get(cacheKey);
+  if (existing) {
+    return existing;
+  }
+
+  const pending = (async (): Promise<string> => {
+    try {
+      const balanceResult = await executeWithRpcResilience(
+        async (activeProvider) =>
+          getTokenContract(tokenAddress, activeProvider).balanceOf(userAddress)
+      );
+      const balanceBigInt = BigInt(String(balanceResult));
+      return formatEther(balanceBigInt);
+    } catch {
+      return fallback;
+    }
+  })();
+
+  inFlightTokenBalanceRequests.set(cacheKey, pending);
   try {
-    const balanceResult = await executeWithRpcResilience(async (activeProvider) =>
-      getTokenContract(tokenAddress, activeProvider).balanceOf(userAddress)
-    );
-    const balanceBigInt = BigInt(String(balanceResult));
-    return formatEther(balanceBigInt);
-  } catch {
-    return fallback;
+    return await pending;
+  } finally {
+    if (inFlightTokenBalanceRequests.get(cacheKey) === pending) {
+      inFlightTokenBalanceRequests.delete(cacheKey);
+    }
   }
 }
 
@@ -773,16 +978,35 @@ export async function fetchNativeEthBalance(
     return fallback;
   }
 
+  const cacheKey = userAddress.toLowerCase();
+  const existing = inFlightNativeEthBalanceRequests.get(cacheKey);
+  if (existing) {
+    return existing;
+  }
+
+  const pending = (async (): Promise<string> => {
+    try {
+      const balanceWei = await executeWithRpcResilience(
+        async (activeProvider) => {
+          if (typeof activeProvider.getBalance !== "function") {
+            throw new Error("L2 provider does not support getBalance.");
+          }
+          return BigInt(await activeProvider.getBalance(userAddress));
+        }
+      );
+      return formatNativeEthBalance(balanceWei);
+    } catch {
+      return fallback;
+    }
+  })();
+
+  inFlightNativeEthBalanceRequests.set(cacheKey, pending);
   try {
-    const balanceWei = await executeWithRpcResilience(async (activeProvider) => {
-      if (typeof activeProvider.getBalance !== "function") {
-        throw new Error("L2 provider does not support getBalance.");
-      }
-      return BigInt(await activeProvider.getBalance(userAddress));
-    });
-    return formatNativeEthBalance(balanceWei);
-  } catch {
-    return fallback;
+    return await pending;
+  } finally {
+    if (inFlightNativeEthBalanceRequests.get(cacheKey) === pending) {
+      inFlightNativeEthBalanceRequests.delete(cacheKey);
+    }
   }
 }
 

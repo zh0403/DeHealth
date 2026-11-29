@@ -12,7 +12,7 @@ import {
   resolveAddress,
   Signature,
   Signer,
-  toBeHex,
+  toQuantity,
   toUtf8Bytes,
   TransactionRequest,
   TransactionResponse,
@@ -108,17 +108,87 @@ export interface UniversalProviderInitOptions {
   };
 }
 
+export interface WalletConnectEventEmitterLike {
+  readonly on?: (event: string, listener: (payload: unknown) => void) => void;
+  readonly off?: (event: string, listener: (payload: unknown) => void) => void;
+  readonly removeListener?: (
+    event: string,
+    listener: (payload: unknown) => void
+  ) => void;
+}
+
+export type ExternalWalletRpcPhase =
+  | "reconnecting-relay"
+  | "sending-to-relay"
+  | "relay-published"
+  | "wallet-foregrounded";
+
+export interface ExternalWalletRpcStatusEvent {
+  readonly method: string;
+  readonly phase: ExternalWalletRpcPhase;
+  readonly relayConfirmed: boolean;
+  readonly targetUrl?: string | null;
+  readonly peerName?: string | null;
+}
+
+export type ExternalWalletRpcStatusListener = (
+  event: ExternalWalletRpcStatusEvent
+) => void;
+
 export interface UniversalProviderLike {
   readonly session?: {
+    readonly topic?: string;
+    readonly expiry?: number;
+    readonly peer?: {
+      readonly metadata?: {
+        readonly name?: string;
+        readonly redirect?: {
+          readonly native?: string;
+          readonly universal?: string;
+        };
+      };
+    };
     readonly namespaces?: Readonly<
       Record<
         string,
         | {
             readonly accounts?: readonly string[];
+            readonly methods?: readonly string[];
+            readonly chains?: readonly string[];
           }
         | undefined
       >
     >;
+  };
+  readonly client?: {
+    readonly on?: (event: string, listener: (payload: unknown) => void) => void;
+    readonly off?: (event: string, listener: (payload: unknown) => void) => void;
+    readonly removeListener?: (
+      event: string,
+      listener: (payload: unknown) => void
+    ) => void;
+    readonly events?: WalletConnectEventEmitterLike;
+    readonly core?: {
+      readonly relayer?: {
+        readonly connected?: boolean;
+        readonly connecting?: boolean;
+        readonly on?: (
+          event: string,
+          listener: (payload: unknown) => void
+        ) => void;
+        readonly off?: (
+          event: string,
+          listener: (payload: unknown) => void
+        ) => void;
+        readonly removeListener?: (
+          event: string,
+          listener: (payload: unknown) => void
+        ) => void;
+        readonly events?: WalletConnectEventEmitterLike;
+        readonly restartTransport?: (relayUrl?: string) => Promise<void>;
+        readonly transportOpen?: (relayUrl?: string) => Promise<void>;
+      };
+    };
   };
   on(event: string, listener: (payload: string) => void): void;
   off?(event: string, listener: (payload: string) => void): void;
@@ -132,10 +202,14 @@ export interface UniversalProviderLike {
       };
     };
   }): Promise<unknown>;
-  request(args: {
-    readonly method: string;
-    readonly params?: unknown[] | Record<string, unknown>;
-  }): Promise<unknown>;
+  request(
+    args: {
+      readonly method: string;
+      readonly params?: unknown[] | Record<string, unknown>;
+    },
+    chain?: string
+  ): Promise<unknown>;
+  setDefaultChain?(chain: string, rpcUrl?: string): void;
   enable?(): Promise<readonly string[]>;
   disconnect?(): Promise<void>;
   abortPairingAttempt?(): void;
@@ -146,6 +220,7 @@ export type UniversalProviderFactory = (
 ) => Promise<UniversalProviderLike>;
 
 export type DeepLinkOpener = (url: string) => Promise<void>;
+export type DeepLinkAvailabilityChecker = (url: string) => Promise<boolean>;
 
 export interface AuthSignInResult {
   readonly session: AuthSessionMetadata;
@@ -192,6 +267,7 @@ export interface WalletConnectSignInOptions {
   readonly storage?: AuthSessionStorage;
   readonly onDisplayUri?: (uri: string) => void;
   readonly platformOs?: string;
+  readonly pairingTimeoutMs?: number;
   readonly nowMs?: number;
 }
 
@@ -205,10 +281,42 @@ let customUniversalProviderModuleLoader:
   | (() => Promise<unknown>)
   | undefined = undefined;
 let customDeepLinkOpener: DeepLinkOpener | undefined = undefined;
+let customCanOpenUrl: DeepLinkAvailabilityChecker | undefined = undefined;
+let customWalletForegroundDelayMs: number | undefined = undefined;
+let customWalletRpcTimeoutMs: number | undefined = undefined;
 let customPlatformOs: string | undefined = undefined;
 let activeUniversalProvider: UniversalProviderLike | null = null;
 let activeUniversalProviderProjectId: string | null = null;
 let activeWalletConnectAbort: (() => void) | null = null;
+const activeWalletRpcCancelCallbacks = new Set<(reason: Error) => void>();
+const externalWalletRpcStatusListeners =
+  new Set<ExternalWalletRpcStatusListener>();
+
+/**
+ * Subscribes to live WalletConnect / external wallet RPC delivery status
+ * events (relay reconnect, relay publish confirmation, wallet foregrounding).
+ * Returns an unsubscribe callback.
+ */
+export function subscribeExternalWalletRpcStatus(
+  listener: ExternalWalletRpcStatusListener
+): () => void {
+  externalWalletRpcStatusListeners.add(listener);
+  return () => {
+    externalWalletRpcStatusListeners.delete(listener);
+  };
+}
+
+function emitExternalWalletRpcStatus(
+  event: ExternalWalletRpcStatusEvent
+): void {
+  for (const listener of Array.from(externalWalletRpcStatusListeners)) {
+    try {
+      listener(event);
+    } catch {
+      // Non-fatal: diagnostic UI listeners must never disrupt RPC dispatch
+    }
+  }
+}
 
 /**
  * Injects a custom MetaMask connection adapter for hermetic tests or native bridges.
@@ -242,9 +350,11 @@ export function setWalletConnectAdapterForTesting(
  */
 export function resetWalletConnectAdapterForTesting(): void {
   customWalletConnectAdapter = undefined;
+  customWalletRpcTimeoutMs = undefined;
   activeUniversalProvider = null;
   activeUniversalProviderProjectId = null;
   activeWalletConnectAbort = null;
+  activeWalletRpcCancelCallbacks.clear();
 }
 
 /**
@@ -341,10 +451,74 @@ export function setDeepLinkOpenerForTesting(
 }
 
 /**
- * Restores default `react-native` `Linking.openURL` deep-link dispatch.
+ * Injects a custom URL availability checker (replaces `Linking.canOpenURL`) for tests.
+ */
+export function setCanOpenUrlForTesting(
+  checker: DeepLinkAvailabilityChecker | undefined
+): void {
+  customCanOpenUrl = checker;
+}
+
+/**
+ * Restores default `react-native` `Linking.openURL` and `Linking.canOpenURL` dispatch.
  */
 export function resetDeepLinkOpenerForTesting(): void {
   customDeepLinkOpener = undefined;
+  customCanOpenUrl = undefined;
+  customWalletForegroundDelayMs = undefined;
+  customWalletRpcTimeoutMs = undefined;
+  activeWalletRpcCancelCallbacks.clear();
+}
+
+/**
+ * Overrides the delay before foregrounding an external wallet app on interactive RPCs in tests.
+ */
+export function setWalletForegroundDelayMsForTesting(
+  delayMs: number | undefined
+): void {
+  customWalletForegroundDelayMs = delayMs;
+}
+
+/**
+ * Restores the default wallet RPC foregrounding delay.
+ */
+export function resetWalletForegroundDelayMsForTesting(): void {
+  customWalletForegroundDelayMs = undefined;
+}
+
+export const DEFAULT_WALLET_RPC_APPROVAL_TIMEOUT_MS = 90_000;
+const DEFAULT_RELAY_RECONNECT_TIMEOUT_MS = 10_000;
+
+/**
+ * Overrides the bounded wallet approval timeout for external EIP-1193 signing/tx RPCs in tests.
+ */
+export function setWalletRpcTimeoutMsForTesting(
+  timeoutMs: number | undefined
+): void {
+  customWalletRpcTimeoutMs = timeoutMs;
+}
+
+/**
+ * Restores the default bounded external wallet approval timeout (90s).
+ */
+export function resetWalletRpcTimeoutMsForTesting(): void {
+  customWalletRpcTimeoutMs = undefined;
+}
+
+/**
+ * Cancels any pending external wallet signing or transaction approval wait,
+ * immediately releasing UI loading locks and clearing pending timers.
+ */
+export function cancelActiveExternalWalletRpc(reason?: string): void {
+  const cancelError = new AuthError(
+    reason && reason.trim().length > 0
+      ? reason.trim()
+      : "External wallet approval was cancelled. Retry signing or reconnect WalletConnect if your wallet did not prompt."
+  );
+  for (const cancel of Array.from(activeWalletRpcCancelCallbacks)) {
+    activeWalletRpcCancelCallbacks.delete(cancel);
+    cancel(cancelError);
+  }
 }
 
 /**
@@ -440,6 +614,170 @@ function resolveGlobalEthereumProvider(): Eip1193Provider | null {
   return null;
 }
 
+function resolveEffectiveWalletRpcTimeoutMs(explicitMs?: number): number {
+  const candidate =
+    explicitMs ??
+    customWalletRpcTimeoutMs ??
+    DEFAULT_WALLET_RPC_APPROVAL_TIMEOUT_MS;
+  return Number.isFinite(candidate) && candidate > 0
+    ? candidate
+    : DEFAULT_WALLET_RPC_APPROVAL_TIMEOUT_MS;
+}
+
+function runBoundedWalletRpc<T>(
+  operation: () => Promise<T>,
+  options: {
+    readonly timeoutMs?: number;
+    readonly timeoutMessage: string;
+  }
+): Promise<T> {
+  const timeoutMs = resolveEffectiveWalletRpcTimeoutMs(options.timeoutMs);
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanup = (): void => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      activeWalletRpcCancelCallbacks.delete(onCancel);
+    };
+
+    const finishResolve = (value: T): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      resolve(value);
+    };
+
+    const finishReject = (err: unknown): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const onCancel = (reason: Error): void => {
+      finishReject(reason);
+    };
+
+    activeWalletRpcCancelCallbacks.add(onCancel);
+    timer = setTimeout(() => {
+      finishReject(new AuthError(options.timeoutMessage));
+    }, timeoutMs);
+
+    let opPromise: Promise<T>;
+    try {
+      opPromise = operation();
+    } catch (syncErr: unknown) {
+      finishReject(syncErr);
+      return;
+    }
+
+    opPromise.then(finishResolve, finishReject);
+  });
+}
+
+function isRpcMethodNotFoundError(err: unknown): boolean {
+  const inspect = (value: unknown, depth: number): boolean => {
+    if (value === null || value === undefined || depth > 5) {
+      return false;
+    }
+    if (typeof value === "string") {
+      return (
+        value.includes("-32601") ||
+        /method\s+not\s+found|method\s+is\s+not\s+supported|unsupported\s+method/i.test(
+          value
+        )
+      );
+    }
+    if (typeof value !== "object") {
+      return false;
+    }
+    const record = value as Record<string, unknown>;
+    if (record.code === -32601 || record.code === "-32601") {
+      return true;
+    }
+    if (
+      typeof record.message === "string" &&
+      inspect(record.message, depth + 1)
+    ) {
+      return true;
+    }
+    for (const nestedKey of ["error", "cause", "data"] as const) {
+      if (nestedKey in record && inspect(record[nestedKey], depth + 1)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  return inspect(err, 0);
+}
+
+function normalizeEip712PayloadJson(
+  domain: TypedDataDomain,
+  mutableTypes: Record<string, Array<TypedDataField>>,
+  value: Record<string, unknown>
+): string {
+  const rawPayload: unknown = TypedDataEncoder.getPayload(
+    domain,
+    mutableTypes,
+    value
+  );
+
+  // Normalize ethers v6 hex-string domain.chainId (e.g. "0x66eee") to a JSON
+  // decimal integer (421614) so strict mobile WalletConnect v2 wallets
+  // (Bitget, MetaMask Mobile, Trust) match domain.chainId against activeChainId.
+  let normalizedPayload: unknown = rawPayload;
+  if (
+    typeof rawPayload === "object" &&
+    rawPayload !== null &&
+    !Array.isArray(rawPayload) &&
+    "domain" in rawPayload
+  ) {
+    const payloadRecord = rawPayload as Record<string, unknown>;
+    const rawDomain = payloadRecord.domain;
+    if (
+      typeof rawDomain === "object" &&
+      rawDomain !== null &&
+      !Array.isArray(rawDomain) &&
+      "chainId" in rawDomain
+    ) {
+      const domainRecord = rawDomain as Record<string, unknown>;
+      const rawChainId = domainRecord.chainId;
+      if (
+        typeof rawChainId === "string" &&
+        /^0x[0-9a-fA-F]+$/i.test(rawChainId.trim())
+      ) {
+        const parsedBigInt = BigInt(rawChainId.trim());
+        const normalizedChainId =
+          parsedBigInt <= BigInt(Number.MAX_SAFE_INTEGER)
+            ? Number(parsedBigInt)
+            : parsedBigInt.toString();
+        normalizedPayload = {
+          ...payloadRecord,
+          domain: {
+            ...domainRecord,
+            chainId: normalizedChainId
+          }
+        };
+      }
+    }
+  }
+
+  return (
+    JSON.stringify(normalizedPayload, (_key: string, item: unknown): unknown =>
+      typeof item === "bigint" ? item.toString() : item
+    ) ?? "{}"
+  );
+}
+
 class Eip1193TypedDataSigner extends AbstractSigner {
   private readonly walletAddress: Address;
   private readonly eip1193Provider: Eip1193Provider;
@@ -496,36 +834,43 @@ class Eip1193TypedDataSigner extends AbstractSigner {
       rpcTxParams.data = txData;
     }
     if (tx.value !== undefined && tx.value !== null) {
-      rpcTxParams.value = toBeHex(tx.value);
+      rpcTxParams.value = toQuantity(tx.value);
     }
     if (tx.gasLimit !== undefined && tx.gasLimit !== null) {
-      rpcTxParams.gas = toBeHex(tx.gasLimit);
+      rpcTxParams.gas = toQuantity(tx.gasLimit);
     }
     if (tx.gasPrice !== undefined && tx.gasPrice !== null) {
-      rpcTxParams.gasPrice = toBeHex(tx.gasPrice);
+      rpcTxParams.gasPrice = toQuantity(tx.gasPrice);
     }
     if (tx.maxFeePerGas !== undefined && tx.maxFeePerGas !== null) {
-      rpcTxParams.maxFeePerGas = toBeHex(tx.maxFeePerGas);
+      rpcTxParams.maxFeePerGas = toQuantity(tx.maxFeePerGas);
     }
     if (
       tx.maxPriorityFeePerGas !== undefined &&
       tx.maxPriorityFeePerGas !== null
     ) {
-      rpcTxParams.maxPriorityFeePerGas = toBeHex(tx.maxPriorityFeePerGas);
+      rpcTxParams.maxPriorityFeePerGas = toQuantity(tx.maxPriorityFeePerGas);
     }
     if (tx.nonce !== undefined && tx.nonce !== null) {
-      rpcTxParams.nonce = toBeHex(tx.nonce);
+      rpcTxParams.nonce = toQuantity(tx.nonce);
     }
     if (tx.chainId !== undefined && tx.chainId !== null) {
-      rpcTxParams.chainId = toBeHex(tx.chainId);
+      rpcTxParams.chainId = toQuantity(tx.chainId);
     }
 
     let rawHash: unknown;
     try {
-      rawHash = await this.eip1193Provider.request({
-        method: "eth_sendTransaction",
-        params: [rpcTxParams]
-      });
+      rawHash = await runBoundedWalletRpc(
+        () =>
+          this.eip1193Provider.request({
+            method: "eth_sendTransaction",
+            params: [rpcTxParams]
+          }),
+        {
+          timeoutMessage:
+            "External wallet transaction approval timed out. Open your wallet app to approve, or sign out and reconnect WalletConnect if the session is stale."
+        }
+      );
     } catch (err) {
       if (err instanceof AuthError) {
         throw err;
@@ -590,12 +935,26 @@ class Eip1193TypedDataSigner extends AbstractSigner {
 
     if (attachedProvider) {
       response.wait = async (confirms?: number, timeout?: number) => {
+        const boundedTimeout =
+          typeof timeout === "number" && Number.isFinite(timeout) && timeout > 0
+            ? timeout
+            : 45_000;
         if (typeof attachedProvider.waitForTransaction === "function") {
-          return attachedProvider.waitForTransaction(
+          const receipt = await attachedProvider.waitForTransaction(
             txHash,
             confirms ?? 1,
-            timeout
+            boundedTimeout
           );
+          if (
+            !receipt &&
+            typeof attachedProvider.getTransactionReceipt === "function"
+          ) {
+            return await attachedProvider.getTransactionReceipt(txHash);
+          }
+          return receipt;
+        }
+        if (typeof attachedProvider.getTransactionReceipt === "function") {
+          return await attachedProvider.getTransactionReceipt(txHash);
         }
         return null;
       };
@@ -612,10 +971,17 @@ class Eip1193TypedDataSigner extends AbstractSigner {
     );
     let signature: unknown;
     try {
-      signature = await this.eip1193Provider.request({
-        method: "personal_sign",
-        params: [encoded, this.walletAddress]
-      });
+      signature = await runBoundedWalletRpc(
+        () =>
+          this.eip1193Provider.request({
+            method: "personal_sign",
+            params: [encoded, this.walletAddress]
+          }),
+        {
+          timeoutMessage:
+            "External wallet message signature timed out. Open your wallet app to approve, or reconnect WalletConnect if the session is stale."
+        }
+      );
     } catch (err) {
       if (err instanceof AuthError) {
         throw err;
@@ -649,22 +1015,34 @@ class Eip1193TypedDataSigner extends AbstractSigner {
       }));
     }
 
+    const payloadJson = normalizeEip712PayloadJson(domain, mutableTypes, value);
+    const timeoutMessage =
+      "External wallet EIP-712 signature timed out. Open your wallet app to approve, or sign out and reconnect WalletConnect if the session is stale.";
+
     let signature: unknown;
     try {
-      const payload: unknown = TypedDataEncoder.getPayload(
-        domain,
-        mutableTypes,
-        value
-      );
-      const payloadJson =
-        JSON.stringify(payload, (_key: string, item: unknown): unknown =>
-          typeof item === "bigint" ? item.toString() : item
-        ) ?? "{}";
-
-      signature = await this.eip1193Provider.request({
-        method: "eth_signTypedData_v4",
-        params: [this.walletAddress, payloadJson]
-      });
+      try {
+        signature = await runBoundedWalletRpc(
+          () =>
+            this.eip1193Provider.request({
+              method: "eth_signTypedData_v4",
+              params: [this.walletAddress, payloadJson]
+            }),
+          { timeoutMessage }
+        );
+      } catch (primaryErr) {
+        if (!isRpcMethodNotFoundError(primaryErr)) {
+          throw primaryErr;
+        }
+        signature = await runBoundedWalletRpc(
+          () =>
+            this.eip1193Provider.request({
+              method: "eth_signTypedData",
+              params: [this.walletAddress, payloadJson]
+            }),
+          { timeoutMessage }
+        );
+      }
     } catch (err) {
       if (err instanceof AuthError) {
         throw err;
@@ -684,6 +1062,15 @@ class Eip1193TypedDataSigner extends AbstractSigner {
     }
     return signature.trim();
   }
+}
+
+/**
+ * Returns true when `signer` is an external EIP-1193 signer (WalletConnect / MetaMask).
+ */
+export function isExternalEip1193Signer(
+  signer: Signer | null | undefined
+): boolean {
+  return signer instanceof Eip1193TypedDataSigner;
 }
 
 /**
@@ -938,6 +1325,18 @@ function isOAuthBrowserAdapterLike(
   return typeof record.openAuthSessionAsync === "function";
 }
 
+function unwrapDefaultExport(candidate: unknown): unknown {
+  if (
+    typeof candidate === "object" &&
+    candidate !== null &&
+    "default" in candidate &&
+    (candidate as { readonly default?: unknown }).default !== undefined
+  ) {
+    return (candidate as { readonly default: unknown }).default;
+  }
+  return candidate;
+}
+
 async function resolveOAuthBrowserAdapter(
   explicitAdapter?: OAuthBrowserAdapter | null
 ): Promise<OAuthBrowserAdapter | null> {
@@ -947,23 +1346,20 @@ async function resolveOAuthBrowserAdapter(
   if (customOAuthBrowserAdapter !== undefined) {
     return customOAuthBrowserAdapter;
   }
-  try {
-    const mod: unknown = await import("expo-web-browser");
-    if (isOAuthBrowserAdapterLike(mod)) {
-      return mod;
+  if (typeof require === "function") {
+    try {
+      const cjsMod = unwrapDefaultExport(require("expo-web-browser"));
+      return isOAuthBrowserAdapterLike(cjsMod) ? cjsMod : null;
+    } catch {
+      return null;
     }
-  } catch {
-    // Fall through to CommonJS require for Metro bundler environments
   }
   try {
-    if (typeof require === "function") {
-      const cjsMod: unknown = require("expo-web-browser");
-      return isOAuthBrowserAdapterLike(cjsMod) ? cjsMod : null;
-    }
+    const mod = unwrapDefaultExport(await import("expo-web-browser"));
+    return isOAuthBrowserAdapterLike(mod) ? mod : null;
   } catch {
     return null;
   }
-  return null;
 }
 
 /**
@@ -981,13 +1377,19 @@ export async function resolveGoogleOAuthRedirectUri(): Promise<string> {
   }
 
   let authSessionMod: AuthSessionModuleShape | null = null;
-  try {
-    authSessionMod = (await import("expo-auth-session")) as AuthSessionModuleShape;
-  } catch {
+  if (typeof require === "function") {
     try {
-      if (typeof require === "function") {
-        authSessionMod = require("expo-auth-session") as AuthSessionModuleShape;
-      }
+      authSessionMod = unwrapDefaultExport(
+        require("expo-auth-session")
+      ) as AuthSessionModuleShape;
+    } catch {
+      authSessionMod = null;
+    }
+  } else {
+    try {
+      authSessionMod = unwrapDefaultExport(
+        await import("expo-auth-session")
+      ) as AuthSessionModuleShape;
     } catch {
       authSessionMod = null;
     }
@@ -1596,16 +1998,75 @@ export async function signInWithGoogle(
   }
 }
 
+interface ReactNativeRuntimeModule {
+  readonly Linking?: {
+    readonly openURL?: (targetUrl: string) => Promise<unknown>;
+    readonly canOpenURL?: (targetUrl: string) => Promise<boolean>;
+  };
+  readonly Platform?: {
+    readonly OS?: unknown;
+  };
+  readonly AppState?: {
+    readonly currentState?: unknown;
+    readonly addEventListener?: (
+      event: string,
+      listener: (nextState: string) => void
+    ) => unknown;
+  };
+}
+
+function tryRequireReactNativeSync(): ReactNativeRuntimeModule | null {
+  if (typeof require !== "function") {
+    return null;
+  }
+  try {
+    const required = unwrapDefaultExport(require("react-native"));
+    return typeof required === "object" && required !== null
+      ? (required as ReactNativeRuntimeModule)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+async function loadReactNativeModule(): Promise<ReactNativeRuntimeModule> {
+  if (typeof require === "function") {
+    return tryRequireReactNativeSync() ?? {};
+  }
+  const imported = unwrapDefaultExport(await import("react-native"));
+  return (
+    typeof imported === "object" && imported !== null ? imported : {}
+  ) as ReactNativeRuntimeModule;
+}
+
+async function canOpenDeepLinkUrl(url: string): Promise<boolean> {
+  if (customCanOpenUrl) {
+    try {
+      return Boolean(await customCanOpenUrl(url));
+    } catch {
+      return false;
+    }
+  }
+  if (customDeepLinkOpener) {
+    return true;
+  }
+  try {
+    const rn = await loadReactNativeModule();
+    if (typeof rn.Linking?.canOpenURL === "function") {
+      return Boolean(await rn.Linking.canOpenURL(url));
+    }
+    return typeof rn.Linking?.openURL === "function";
+  } catch {
+    return false;
+  }
+}
+
 async function openDeepLinkUrl(url: string): Promise<void> {
   if (customDeepLinkOpener) {
     await customDeepLinkOpener(url);
     return;
   }
-  const rn = (await import("react-native")) as {
-    readonly Linking?: {
-      readonly openURL?: (targetUrl: string) => Promise<unknown>;
-    };
-  };
+  const rn = await loadReactNativeModule();
   if (typeof rn.Linking?.openURL !== "function") {
     throw new AuthError(
       "React Native Linking.openURL is unavailable to launch external wallet."
@@ -1621,70 +2082,106 @@ export function buildMetaMaskWalletConnectDeepLink(wcUri: string): string {
   return `https://metamask.app.link/wc?uri=${encodeURIComponent(wcUri)}`;
 }
 
-interface UniversalProviderModuleShape {
-  readonly init?: (
-    opts: UniversalProviderInitOptions
-  ) => Promise<UniversalProviderLike>;
-  readonly default?: {
-    readonly init?: (
-      opts: UniversalProviderInitOptions
-    ) => Promise<UniversalProviderLike>;
-  };
-  readonly UniversalProvider?: {
-    readonly init?: (
-      opts: UniversalProviderInitOptions
-    ) => Promise<UniversalProviderLike>;
-  };
+type UniversalProviderInitFn = (
+  opts: UniversalProviderInitOptions
+) => Promise<UniversalProviderLike>;
+
+interface UniversalProviderCandidateShape {
+  readonly init?: unknown;
+  readonly default?: unknown;
+  readonly UniversalProvider?: unknown;
 }
 
-async function loadUniversalProviderModule(): Promise<UniversalProviderModuleShape> {
+function asUniversalProviderCandidateShape(
+  value: unknown
+): UniversalProviderCandidateShape | null {
+  if (
+    (typeof value !== "object" && typeof value !== "function") ||
+    value === null
+  ) {
+    return null;
+  }
+  return value as UniversalProviderCandidateShape;
+}
+
+/**
+ * Unwraps ESM/CJS/Metro module interop envelopes (`mod`, `mod.UniversalProvider`,
+ * `mod.default`, `mod.default.UniversalProvider`, `mod.default.default`) to find a
+ * callable `UniversalProvider.init` entrypoint.
+ */
+function extractUniversalProviderInit(
+  candidate: unknown
+): UniversalProviderInitFn | null {
+  const queue: unknown[] = [candidate];
+  const visited = new Set<unknown>();
+
+  while (queue.length > 0 && visited.size < 12) {
+    const current = queue.shift();
+    const shape = asUniversalProviderCandidateShape(current);
+    if (!shape || visited.has(current)) {
+      continue;
+    }
+    visited.add(current);
+
+    if (typeof shape.init === "function") {
+      const rawInit = shape.init as UniversalProviderInitFn;
+      return (opts) => rawInit.call(current, opts);
+    }
+    if (shape.UniversalProvider !== undefined) {
+      queue.push(shape.UniversalProvider);
+    }
+    if (shape.default !== undefined) {
+      queue.push(shape.default);
+    }
+  }
+
+  return null;
+}
+
+async function loadUniversalProviderModule(): Promise<unknown> {
   if (customUniversalProviderModuleLoader !== undefined) {
-    return (await customUniversalProviderModuleLoader()) as UniversalProviderModuleShape;
+    return await customUniversalProviderModuleLoader();
   }
 
-  let importErr: unknown = null;
-  try {
-    const imported = (await import(
-      "@walletconnect/universal-provider"
-    )) as UniversalProviderModuleShape;
-    if (
-      typeof (
-        imported?.UniversalProvider?.init ??
-        imported?.default?.init ??
-        imported?.init
-      ) === "function"
-    ) {
-      return imported;
+  // Prefer synchronous CJS require() when available (Metro / React Native) so
+  // Metro bundles @walletconnect/universal-provider inline without emitting an
+  // async split-bundle HTTP fetch relative to projectRoot.
+  if (typeof require === "function") {
+    try {
+      const required: unknown = require("@walletconnect/universal-provider");
+      if (extractUniversalProviderInit(required)) {
+        return required;
+      }
+    } catch (reqErr) {
+      throw new AuthError(
+        `WalletConnect v2 module failed to load: ${toAuthErrorMessage(
+          reqErr,
+          "Unable to load @walletconnect/universal-provider."
+        )}`
+      );
     }
-  } catch (err) {
-    importErr = err;
-  }
-
-  try {
-    if (typeof require === "function") {
-      return require(
-        "@walletconnect/universal-provider"
-      ) as UniversalProviderModuleShape;
-    }
-  } catch (reqErr) {
     throw new AuthError(
-      `WalletConnect v2 module failed to load: ${toAuthErrorMessage(
-        reqErr ?? importErr,
-        "Unable to load @walletconnect/universal-provider."
-      )}`
+      "WalletConnect v2 module failed to load: UniversalProvider.init is unavailable."
     );
   }
 
-  if (importErr !== null) {
+  try {
+    const imported: unknown = await import(
+      "@walletconnect/universal-provider"
+    );
+    if (extractUniversalProviderInit(imported)) {
+      return imported;
+    }
+  } catch (err) {
     throw new AuthError(
       `WalletConnect v2 module failed to load: ${toAuthErrorMessage(
-        importErr,
+        err,
         "Unable to load @walletconnect/universal-provider."
       )}`
     );
   }
   throw new AuthError(
-    "WalletConnect v2 module is missing UniversalProvider.init."
+    "WalletConnect v2 module failed to load: UniversalProvider.init is unavailable."
   );
 }
 
@@ -1713,21 +2210,18 @@ async function createOrReuseUniversalProvider(
 
   if (isReactNativeRuntime()) {
     try {
-      await import("@walletconnect/react-native-compat");
-    } catch {
-      try {
-        if (typeof require === "function") {
-          require("@walletconnect/react-native-compat");
-        }
-      } catch {
-        // Non-fatal if shims already installed via polyfills
+      if (typeof require === "function") {
+        require("@walletconnect/react-native-compat");
+      } else {
+        await import("@walletconnect/react-native-compat");
       }
+    } catch {
+      // Non-fatal if shims already installed via polyfills
     }
   }
 
   const mod = await loadUniversalProviderModule();
-  const initFn =
-    mod?.UniversalProvider?.init ?? mod?.default?.init ?? mod?.init;
+  const initFn = extractUniversalProviderInit(mod);
   if (typeof initFn !== "function") {
     throw new AuthError(
       "WalletConnect v2 module failed to load: UniversalProvider.init is unavailable."
@@ -1755,20 +2249,690 @@ async function createOrReuseUniversalProvider(
   }
 }
 
-function wrapUniversalProviderAsEip1193(
+export const DEFAULT_WALLET_RPC_FOREGROUND_DELAY_MS = 750;
+export const DEFAULT_WALLET_RPC_POST_PUBLISH_FLUSH_MS = 200;
+export const DEFAULT_RELAY_PUBLISH_SAFETY_FALLBACK_MS = 8_000;
+
+const CHAIN_SCOPED_WALLET_RPC_METHODS = new Set<string>([
+  "eth_signTypedData_v4",
+  "eth_signTypedData",
+  "eth_sendTransaction"
+]);
+
+const INTERACTIVE_WALLET_RPC_METHODS = new Set<string>([
+  "personal_sign",
+  "eth_signTypedData_v4",
+  "eth_signTypedData",
+  "eth_sendTransaction"
+]);
+
+const PEER_FALLBACK_SCHEME_MAPPINGS: ReadonlyArray<readonly [string, string]> = [
+  ["bitget", "bitget://"],
+  ["bitkeep", "bitget://"],
+  ["metamask", "metamask://"],
+  ["trust", "trust://"],
+  ["rainbow", "rainbow://"],
+  ["coinbase", "cbwallet://"],
+  ["okx", "okx://"],
+  ["phantom", "phantom://"]
+];
+
+/**
+ * Resolves a known wallet deep-link scheme from WalletConnect peer metadata name.
+ */
+export function resolvePeerFallbackScheme(peerName?: string): string | null {
+  if (typeof peerName !== "string") {
+    return null;
+  }
+  const normalized = peerName.trim().toLowerCase();
+  if (normalized.length === 0) {
+    return null;
+  }
+  for (const [substring, scheme] of PEER_FALLBACK_SCHEME_MAPPINGS) {
+    if (normalized.includes(substring)) {
+      return scheme;
+    }
+  }
+  return null;
+}
+
+/**
+ * Normalizes a WalletConnect peer native redirect scheme (for example `"bitget"` -> `"bitget://"`,
+ * `"metamask:"` -> `"metamask://"`) while preserving full URIs (`"bitget://wc"`).
+ */
+export function normalizeWalletRedirectUri(
+  rawRedirect: string | null | undefined
+): string | null {
+  if (typeof rawRedirect !== "string") {
+    return null;
+  }
+  const trimmed = rawRedirect.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  if (trimmed.includes("://")) {
+    return trimmed;
+  }
+  if (trimmed.endsWith(":")) {
+    return `${trimmed}//`;
+  }
+  return `${trimmed}://`;
+}
+
+/**
+ * Builds a WalletConnect v2 session-aware deep-link URL from a normalized wallet
+ * redirect URI and active `sessionTopic` without introducing double slashes:
+ * - `"bitget://"` + `"topic-1"` -> `"bitget://wc?sessionTopic=topic-1"`
+ * - `"bitget://wc"` + `"topic-1"` -> `"bitget://wc?sessionTopic=topic-1"`
+ * - `"https://metamask.app.link/"` + `"topic-1"` -> `"https://metamask.app.link/wc?sessionTopic=topic-1"`
+ */
+export function buildWalletConnectSessionRedirectUrl(
+  baseRedirectUri: string,
+  sessionTopic?: string | null
+): string {
+  const normalizedBase =
+    normalizeWalletRedirectUri(baseRedirectUri) ?? baseRedirectUri.trim();
+  const trimmedTopic =
+    typeof sessionTopic === "string" ? sessionTopic.trim() : "";
+  if (normalizedBase.length === 0 || trimmedTopic.length === 0) {
+    return normalizedBase;
+  }
+
+  const encodedTopic = encodeURIComponent(trimmedTopic);
+  if (normalizedBase.includes("?")) {
+    if (/(?:[?&])sessionTopic=/i.test(normalizedBase)) {
+      return normalizedBase;
+    }
+    return `${normalizedBase}&sessionTopic=${encodedTopic}`;
+  }
+
+  if (normalizedBase.endsWith("://")) {
+    return `${normalizedBase}wc?sessionTopic=${encodedTopic}`;
+  }
+
+  const withoutTrailingSlashes = normalizedBase.replace(/\/+$/, "");
+  if (/(?::\/\/|\/)wc$/i.test(withoutTrailingSlashes)) {
+    return `${withoutTrailingSlashes}?sessionTopic=${encodedTopic}`;
+  }
+
+  return `${withoutTrailingSlashes}/wc?sessionTopic=${encodedTopic}`;
+}
+
+function isDisallowedGenericWcRedirect(url: string): boolean {
+  const lower = url.trim().toLowerCase();
+  return lower === "wc:" || lower === "wc://";
+}
+
+function isHttpUniversalRedirect(url: string): boolean {
+  return /^https?:\/\//i.test(url.trim());
+}
+
+interface WalletForegroundAttemptResult {
+  readonly opened: boolean;
+  readonly url: string | null;
+  readonly peerName: string | null;
+}
+
+async function openConnectedExternalWalletAppWithDetail(
+  providerOverride?: UniversalProviderLike | null,
+  platformOsOverride?: string
+): Promise<WalletForegroundAttemptResult> {
+  const targetProvider = providerOverride ?? activeUniversalProvider;
+  const peerMetadata = targetProvider?.session?.peer?.metadata;
+  const peerName =
+    typeof peerMetadata?.name === "string" && peerMetadata.name.trim().length > 0
+      ? peerMetadata.name.trim()
+      : null;
+
+  const platformOs = await detectPlatformOs(platformOsOverride);
+  if (platformOs === "web") {
+    return { opened: false, url: null, peerName };
+  }
+
+  const sessionTopic =
+    typeof targetProvider?.session?.topic === "string" &&
+    targetProvider.session.topic.trim().length > 0
+      ? targetProvider.session.topic.trim()
+      : null;
+
+  const normalizedNativeRedirect = normalizeWalletRedirectUri(
+    peerMetadata?.redirect?.native
+  );
+  const fallbackScheme = resolvePeerFallbackScheme(peerMetadata?.name);
+  const rawUniversal =
+    typeof peerMetadata?.redirect?.universal === "string"
+      ? peerMetadata.redirect.universal.trim()
+      : "";
+  const normalizedUniversalRedirect =
+    rawUniversal.length > 0 && isHttpUniversalRedirect(rawUniversal)
+      ? rawUniversal
+      : null;
+
+  const baseUrls: string[] = [];
+  if (
+    normalizedNativeRedirect &&
+    !isDisallowedGenericWcRedirect(normalizedNativeRedirect)
+  ) {
+    baseUrls.push(normalizedNativeRedirect);
+  }
+  if (fallbackScheme && !baseUrls.includes(fallbackScheme)) {
+    baseUrls.push(fallbackScheme);
+  }
+  if (
+    normalizedUniversalRedirect &&
+    !baseUrls.includes(normalizedUniversalRedirect)
+  ) {
+    baseUrls.push(normalizedUniversalRedirect);
+  }
+
+  const candidateUrls: string[] = [];
+  const pushUniqueCandidate = (url: string): void => {
+    if (url.length > 0 && !candidateUrls.includes(url)) {
+      candidateUrls.push(url);
+    }
+  };
+
+  for (const baseUrl of baseUrls) {
+    if (sessionTopic) {
+      pushUniqueCandidate(
+        buildWalletConnectSessionRedirectUrl(baseUrl, sessionTopic)
+      );
+    }
+    pushUniqueCandidate(baseUrl);
+  }
+
+  for (const candidateUrl of candidateUrls) {
+    try {
+      const canOpen = await canOpenDeepLinkUrl(candidateUrl);
+      if (!canOpen) {
+        continue;
+      }
+      await openDeepLinkUrl(candidateUrl);
+      return { opened: true, url: candidateUrl, peerName };
+    } catch {
+      // Non-fatal: deep link failures must never abort an active WalletConnect RPC call
+    }
+  }
+
+  return { opened: false, url: null, peerName };
+}
+
+/**
+ * Attempts to foreground the connected mobile wallet app (Bitget Wallet, MetaMask, etc.)
+ * using WalletConnect v2 session-aware deep links (`<scheme>wc?sessionTopic=<topic>`)
+ * built from `session.peer.metadata.redirect.native`, `resolvePeerFallbackScheme`, and
+ * `session.peer.metadata.redirect.universal` fallback when running on native mobile.
+ * Returns false on web or if no explicit wallet URL can be opened; never throws.
+ */
+export async function openConnectedExternalWalletApp(
+  providerOverride?: UniversalProviderLike | null,
+  platformOsOverride?: string
+): Promise<boolean> {
+  const result = await openConnectedExternalWalletAppWithDetail(
+    providerOverride,
+    platformOsOverride
+  );
+  return result.opened;
+}
+
+function resolveTypedDataMethodForSession(
   wcProvider: UniversalProviderLike
-): Eip1193Provider {
-  return {
-    async request(args: Eip1193RequestArgs): Promise<unknown> {
-      return wcProvider.request({
-        method: args.method,
-        ...(args.params !== undefined
-          ? { params: [...args.params] }
-          : {})
-      });
+): "eth_signTypedData_v4" | "eth_signTypedData" {
+  const methods = wcProvider.session?.namespaces?.eip155?.methods;
+  if (
+    Array.isArray(methods) &&
+    methods.length > 0 &&
+    !methods.includes("eth_signTypedData_v4") &&
+    methods.includes("eth_signTypedData")
+  ) {
+    return "eth_signTypedData";
+  }
+  return "eth_signTypedData_v4";
+}
+
+function attachEmitterListener(
+  emitter: WalletConnectEventEmitterLike | undefined,
+  event: string,
+  listener: (payload: unknown) => void
+): (() => void) | null {
+  if (!emitter || typeof emitter.on !== "function") {
+    return null;
+  }
+  emitter.on(event, listener);
+  return () => {
+    try {
+      if (typeof emitter.off === "function") {
+        emitter.off(event, listener);
+      } else if (typeof emitter.removeListener === "function") {
+        emitter.removeListener(event, listener);
+      }
+    } catch {
+      // Non-fatal cleanup
     }
   };
 }
+
+function extractPublishedTopic(payload: unknown): string | null {
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
+    return null;
+  }
+  const record = payload as Record<string, unknown>;
+  if (typeof record.topic === "string" && record.topic.trim().length > 0) {
+    return record.topic.trim();
+  }
+  const params = record.params;
+  if (typeof params === "object" && params !== null && !Array.isArray(params)) {
+    const paramsRecord = params as Record<string, unknown>;
+    if (
+      typeof paramsRecord.topic === "string" &&
+      paramsRecord.topic.trim().length > 0
+    ) {
+      return paramsRecord.topic.trim();
+    }
+  }
+  return null;
+}
+
+function matchesRelayerPublishPayload(
+  payload: unknown,
+  expectedTopic: string | null
+): boolean {
+  if (typeof payload === "object" && payload !== null && !Array.isArray(payload)) {
+    const record = payload as Record<string, unknown>;
+    if (
+      typeof record.method === "string" &&
+      record.method.trim().length > 0 &&
+      !/publish/i.test(record.method)
+    ) {
+      return false;
+    }
+  }
+  const publishedTopic = extractPublishedTopic(payload);
+  if (expectedTopic && publishedTopic) {
+    return publishedTopic === expectedTopic;
+  }
+  return true;
+}
+
+function matchesSessionRequestSentPayload(
+  payload: unknown,
+  expectedTopic: string | null,
+  expectedMethod: string
+): boolean {
+  const sentTopic = extractPublishedTopic(payload);
+  if (expectedTopic && sentTopic && sentTopic !== expectedTopic) {
+    return false;
+  }
+  if (typeof payload === "object" && payload !== null && !Array.isArray(payload)) {
+    const record = payload as Record<string, unknown>;
+    const req = record.request;
+    if (typeof req === "object" && req !== null && !Array.isArray(req)) {
+      const reqMethod = (req as Record<string, unknown>).method;
+      if (
+        typeof reqMethod === "string" &&
+        reqMethod.trim().length > 0 &&
+        reqMethod.trim() !== expectedMethod
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function subscribeToRelayPublishConfirmation(
+  wcProvider: UniversalProviderLike,
+  expectedTopic: string | null,
+  expectedMethod: string,
+  onConfirmed: () => void
+): { readonly hasPublishHook: boolean; readonly cleanup: () => void } {
+  const cleanups: Array<() => void> = [];
+  let fired = false;
+  const triggerOnce = (): void => {
+    if (fired) {
+      return;
+    }
+    fired = true;
+    cleanup();
+    onConfirmed();
+  };
+
+  const cleanup = (): void => {
+    while (cleanups.length > 0) {
+      const detach = cleanups.pop();
+      detach?.();
+    }
+  };
+
+  const client = wcProvider.client;
+  const clientEmitter: WalletConnectEventEmitterLike | undefined =
+    typeof client?.on === "function"
+      ? client
+      : typeof client?.events?.on === "function"
+        ? client.events
+        : undefined;
+  if (clientEmitter) {
+    const detachClient = attachEmitterListener(
+      clientEmitter,
+      "session_request_sent",
+      (payload: unknown) => {
+        if (
+          matchesSessionRequestSentPayload(
+            payload,
+            expectedTopic,
+            expectedMethod
+          )
+        ) {
+          triggerOnce();
+        }
+      }
+    );
+    if (detachClient) {
+      cleanups.push(detachClient);
+    }
+  }
+
+  const relayer = wcProvider.client?.core?.relayer;
+  const relayerEmitter: WalletConnectEventEmitterLike | undefined =
+    typeof relayer?.on === "function"
+      ? relayer
+      : typeof relayer?.events?.on === "function"
+        ? relayer.events
+        : undefined;
+  if (relayerEmitter) {
+    const detachRelayer = attachEmitterListener(
+      relayerEmitter,
+      "relayer_publish",
+      (payload: unknown) => {
+        if (matchesRelayerPublishPayload(payload, expectedTopic)) {
+          triggerOnce();
+        }
+      }
+    );
+    if (detachRelayer) {
+      cleanups.push(detachRelayer);
+    }
+  }
+
+  return {
+    hasPublishHook: cleanups.length > 0,
+    cleanup
+  };
+}
+
+async function ensureWalletConnectSessionAndRelayReady(
+  wcProvider: UniversalProviderLike,
+  effectiveMethod: string
+): Promise<void> {
+  if (!wcProvider.session) {
+    throw new AuthError(
+      "WalletConnect session is no longer active. Please sign out and reconnect your wallet."
+    );
+  }
+  if (
+    typeof wcProvider.session.expiry === "number" &&
+    Number.isFinite(wcProvider.session.expiry) &&
+    wcProvider.session.expiry > 0 &&
+    wcProvider.session.expiry * 1000 <= Date.now()
+  ) {
+    throw new AuthError(
+      "WalletConnect session has expired. Please sign out and reconnect your wallet."
+    );
+  }
+
+  const relayer = wcProvider.client?.core?.relayer;
+  // Never tear down an already-connected relay socket via restartTransport().
+  if (!relayer || relayer.connected !== false) {
+    return;
+  }
+
+  const hasTransportOpen = typeof relayer.transportOpen === "function";
+  const hasRestartTransport = typeof relayer.restartTransport === "function";
+
+  if (!hasTransportOpen && !hasRestartTransport) {
+    throw new AuthError(
+      "WalletConnect relay is disconnected. Please sign out and reconnect your wallet."
+    );
+  }
+
+  const peerName =
+    typeof wcProvider.session?.peer?.metadata?.name === "string" &&
+    wcProvider.session.peer.metadata.name.trim().length > 0
+      ? wcProvider.session.peer.metadata.name.trim()
+      : null;
+  emitExternalWalletRpcStatus({
+    method: effectiveMethod,
+    phase: "reconnecting-relay",
+    relayConfirmed: false,
+    peerName
+  });
+
+  const reconnectFn = async (): Promise<void> => {
+    if (hasTransportOpen) {
+      try {
+        await relayer.transportOpen!();
+        if (relayer.connected !== false) {
+          return;
+        }
+      } catch (openErr: unknown) {
+        if (!hasRestartTransport) {
+          throw openErr;
+        }
+      }
+    }
+    if (hasRestartTransport) {
+      await relayer.restartTransport!();
+    }
+  };
+
+  try {
+    await runBoundedWalletRpc(reconnectFn, {
+      timeoutMs: DEFAULT_RELAY_RECONNECT_TIMEOUT_MS,
+      timeoutMessage:
+        "WalletConnect relay reconnection timed out. Please reconnect your wallet via WalletConnect."
+    });
+  } catch (err) {
+    if (err instanceof AuthError) {
+      throw err;
+    }
+    throw new AuthError(
+      `WalletConnect relay reconnection failed: ${toAuthErrorMessage(
+        err,
+        "Please reconnect your wallet via WalletConnect."
+      )}`
+    );
+  }
+}
+
+export function wrapUniversalProviderAsEip1193(
+  wcProvider: UniversalProviderLike,
+  options?: {
+    readonly foregroundDelayMs?: number;
+    readonly requestTimeoutMs?: number;
+    readonly publishFallbackTimeoutMs?: number;
+  }
+): Eip1193Provider {
+  return {
+    async request(args: Eip1193RequestArgs): Promise<unknown> {
+      const effectiveMethod =
+        args.method === "eth_signTypedData_v4"
+          ? resolveTypedDataMethodForSession(wcProvider)
+          : args.method;
+      const isInteractive = INTERACTIVE_WALLET_RPC_METHODS.has(effectiveMethod);
+
+      if (isInteractive) {
+        await ensureWalletConnectSessionAndRelayReady(
+          wcProvider,
+          effectiveMethod
+        );
+      }
+
+      const requestPayload = {
+        method: effectiveMethod,
+        ...(args.params !== undefined
+          ? { params: [...args.params] }
+          : {})
+      };
+      const targetChain =
+        CHAIN_SCOPED_WALLET_RPC_METHODS.has(effectiveMethod) &&
+        sessionIncludesArbitrumSepolia(wcProvider)
+          ? ARBITRUM_SEPOLIA_CAIP2
+          : undefined;
+
+      const dispatchRpc = (): Promise<unknown> =>
+        targetChain
+          ? wcProvider.request(requestPayload, targetChain)
+          : wcProvider.request(requestPayload);
+
+      if (!isInteractive) {
+        return await dispatchRpc();
+      }
+
+      const sessionTopic =
+        typeof wcProvider.session?.topic === "string" &&
+        wcProvider.session.topic.trim().length > 0
+          ? wcProvider.session.topic.trim()
+          : null;
+      const peerName =
+        typeof wcProvider.session?.peer?.metadata?.name === "string" &&
+        wcProvider.session.peer.metadata.name.trim().length > 0
+          ? wcProvider.session.peer.metadata.name.trim()
+          : null;
+
+      emitExternalWalletRpcStatus({
+        method: effectiveMethod,
+        phase: "sending-to-relay",
+        relayConfirmed: false,
+        peerName
+      });
+
+      let settled = false;
+      let foregroundTriggered = false;
+      let foregroundTimer: ReturnType<typeof setTimeout> | null = null;
+      let safetyFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const clearForegroundTimers = (): void => {
+        if (foregroundTimer !== null) {
+          clearTimeout(foregroundTimer);
+          foregroundTimer = null;
+        }
+        if (safetyFallbackTimer !== null) {
+          clearTimeout(safetyFallbackTimer);
+          safetyFallbackTimer = null;
+        }
+      };
+
+      const triggerWalletForeground = (relayConfirmed: boolean): void => {
+        if (settled || foregroundTriggered) {
+          return;
+        }
+        foregroundTriggered = true;
+        clearForegroundTimers();
+        void openConnectedExternalWalletAppWithDetail(wcProvider)
+          .then((result) => {
+            if (settled || !result.opened) {
+              return;
+            }
+            emitExternalWalletRpcStatus({
+              method: effectiveMethod,
+              phase: "wallet-foregrounded",
+              relayConfirmed,
+              targetUrl: result.url,
+              peerName: result.peerName ?? peerName
+            });
+          })
+          .catch(() => undefined);
+      };
+
+      const explicitOverrideDelay =
+        options?.foregroundDelayMs ?? customWalletForegroundDelayMs;
+      const postPublishFlushMs =
+        explicitOverrideDelay !== undefined &&
+        Number.isFinite(explicitOverrideDelay)
+          ? Math.max(0, explicitOverrideDelay)
+          : DEFAULT_WALLET_RPC_POST_PUBLISH_FLUSH_MS;
+
+      const publishSub = subscribeToRelayPublishConfirmation(
+        wcProvider,
+        sessionTopic,
+        effectiveMethod,
+        () => {
+          if (settled) {
+            return;
+          }
+          if (safetyFallbackTimer !== null) {
+            clearTimeout(safetyFallbackTimer);
+            safetyFallbackTimer = null;
+          }
+          emitExternalWalletRpcStatus({
+            method: effectiveMethod,
+            phase: "relay-published",
+            relayConfirmed: true,
+            peerName
+          });
+          if (foregroundTriggered) {
+            return;
+          }
+          foregroundTimer = setTimeout(() => {
+            foregroundTimer = null;
+            triggerWalletForeground(true);
+          }, postPublishFlushMs);
+        }
+      );
+
+      let rpcPromise: Promise<unknown>;
+      try {
+        rpcPromise = dispatchRpc();
+      } catch (syncErr: unknown) {
+        settled = true;
+        publishSub.cleanup();
+        clearForegroundTimers();
+        throw syncErr;
+      }
+
+      if (publishSub.hasPublishHook) {
+        const rawSafetyTimeout =
+          options?.publishFallbackTimeoutMs ??
+          DEFAULT_RELAY_PUBLISH_SAFETY_FALLBACK_MS;
+        const safetyTimeoutMs =
+          Number.isFinite(rawSafetyTimeout) && rawSafetyTimeout > 0
+            ? rawSafetyTimeout
+            : DEFAULT_RELAY_PUBLISH_SAFETY_FALLBACK_MS;
+        safetyFallbackTimer = setTimeout(() => {
+          safetyFallbackTimer = null;
+          triggerWalletForeground(false);
+        }, safetyTimeoutMs);
+      } else {
+        const rawDelay =
+          explicitOverrideDelay ?? DEFAULT_WALLET_RPC_FOREGROUND_DELAY_MS;
+        const delayMs = Number.isFinite(rawDelay)
+          ? Math.max(0, rawDelay)
+          : DEFAULT_WALLET_RPC_FOREGROUND_DELAY_MS;
+        foregroundTimer = setTimeout(() => {
+          foregroundTimer = null;
+          triggerWalletForeground(false);
+        }, delayMs);
+      }
+
+      try {
+        return await runBoundedWalletRpc(() => rpcPromise, {
+          timeoutMs: options?.requestTimeoutMs,
+          timeoutMessage:
+            "External wallet request timed out waiting for approval. Open your wallet app to check for pending prompts, or sign out and reconnect WalletConnect."
+        });
+      } finally {
+        settled = true;
+        publishSub.cleanup();
+        clearForegroundTimers();
+      }
+    }
+  };
+}
+
+const EVM_ADDRESS_SEGMENT_REGEX = /^0x[0-9a-fA-F]{40}$/;
+const DEFAULT_WC_PAIRING_TIMEOUT_MS = 120_000;
+const FOREGROUND_SESSION_RECHECK_MS = 1_500;
+const ARBITRUM_SEPOLIA_CHAIN_HEX = "0x66eee";
 
 function extractCaip10EvmAddress(
   wcProvider: UniversalProviderLike
@@ -1777,13 +2941,95 @@ function extractCaip10EvmAddress(
   if (!Array.isArray(eip155Accounts) || eip155Accounts.length === 0) {
     return null;
   }
-  const first = eip155Accounts[0];
-  if (typeof first !== "string" || first.trim().length === 0) {
-    return null;
+
+  let fallbackAddress: string | null = null;
+  for (const rawAccount of eip155Accounts) {
+    if (typeof rawAccount !== "string") {
+      continue;
+    }
+    const trimmed = rawAccount.trim();
+    if (trimmed.length === 0) {
+      continue;
+    }
+    const parts = trimmed.split(":");
+    const candidate = parts[parts.length - 1] ?? "";
+    if (!EVM_ADDRESS_SEGMENT_REGEX.test(candidate)) {
+      continue;
+    }
+    if (trimmed.startsWith(`${ARBITRUM_SEPOLIA_CAIP2}:`)) {
+      return candidate;
+    }
+    if (fallbackAddress === null) {
+      fallbackAddress = candidate;
+    }
   }
-  const parts = first.trim().split(":");
-  const candidate = parts[parts.length - 1] ?? "";
-  return candidate.length > 0 ? candidate : null;
+  return fallbackAddress;
+}
+
+function sessionIncludesArbitrumSepolia(
+  wcProvider: UniversalProviderLike
+): boolean {
+  const eip155Namespace = wcProvider.session?.namespaces?.eip155;
+  const eip155Chains = eip155Namespace?.chains;
+  if (
+    Array.isArray(eip155Chains) &&
+    eip155Chains.some(
+      (entry) =>
+        typeof entry === "string" && entry.trim() === ARBITRUM_SEPOLIA_CAIP2
+    )
+  ) {
+    return true;
+  }
+  const eip155Accounts = eip155Namespace?.accounts;
+  if (!Array.isArray(eip155Accounts) || eip155Accounts.length === 0) {
+    return true;
+  }
+  return eip155Accounts.some(
+    (entry) =>
+      typeof entry === "string" &&
+      entry.trim().startsWith(`${ARBITRUM_SEPOLIA_CAIP2}:`)
+  );
+}
+
+async function tryEnsureArbitrumSepoliaChain(
+  wcProvider: UniversalProviderLike
+): Promise<void> {
+  if (sessionIncludesArbitrumSepolia(wcProvider)) {
+    return;
+  }
+  try {
+    await wcProvider.request({
+      method: "wallet_switchEthereumChain",
+      params: [{ chainId: ARBITRUM_SEPOLIA_CHAIN_HEX }]
+    });
+  } catch (err: unknown) {
+    const code =
+      typeof err === "object" && err !== null && "code" in err
+        ? (err as { readonly code?: unknown }).code
+        : undefined;
+    if (code === 4902) {
+      try {
+        await wcProvider.request({
+          method: "wallet_addEthereumChain",
+          params: [
+            {
+              chainId: ARBITRUM_SEPOLIA_CHAIN_HEX,
+              chainName: "Arbitrum Sepolia",
+              nativeCurrency: {
+                name: "Sepolia Ether",
+                symbol: "ETH",
+                decimals: 18
+              },
+              rpcUrls: ["https://sepolia-rollup.arbitrum.io/rpc"],
+              blockExplorerUrls: ["https://sepolia.arbiscan.io"]
+            }
+          ]
+        });
+      } catch {
+        // Non-fatal: wallet can switch when signing check-in proof
+      }
+    }
+  }
 }
 
 async function resolveUniversalProviderAddress(
@@ -1830,11 +3076,7 @@ async function detectPlatformOs(overrideOs?: string): Promise<string> {
     return customPlatformOs.trim().toLowerCase();
   }
   try {
-    const rn = (await import("react-native")) as {
-      readonly Platform?: {
-        readonly OS?: unknown;
-      };
-    };
+    const rn = await loadReactNativeModule();
     if (typeof rn.Platform?.OS === "string" && rn.Platform.OS.trim().length > 0) {
       return rn.Platform.OS.trim().toLowerCase();
     }
@@ -1844,6 +3086,29 @@ async function detectPlatformOs(overrideOs?: string): Promise<string> {
   return "unknown";
 }
 
+function detachSubscription(sub: unknown): void {
+  if (typeof sub === "function") {
+    try {
+      (sub as () => void)();
+    } catch {
+      // Non-fatal
+    }
+    return;
+  }
+  if (
+    typeof sub === "object" &&
+    sub !== null &&
+    "remove" in sub &&
+    typeof (sub as { readonly remove?: unknown }).remove === "function"
+  ) {
+    try {
+      (sub as { readonly remove: () => void }).remove();
+    } catch {
+      // Non-fatal
+    }
+  }
+}
+
 async function connectViaNativeUniversalProvider(
   projectId: string,
   buildLaunchUri: (wcUri: string) => string,
@@ -1851,6 +3116,7 @@ async function connectViaNativeUniversalProvider(
   options?: {
     readonly onDisplayUri?: (uri: string) => void;
     readonly platformOs?: string;
+    readonly pairingTimeoutMs?: number;
   }
 ): Promise<ExternalWalletConnection> {
   const platformOs = await detectPlatformOs(options?.platformOs);
@@ -1869,6 +3135,23 @@ async function connectViaNativeUniversalProvider(
     rejectLinkPromise = reject;
   });
 
+  let resolveForegroundSession!: () => void;
+  const foregroundSessionPromise = new Promise<void>((resolve) => {
+    resolveForegroundSession = resolve;
+  });
+
+  let pairingTimer: ReturnType<typeof setTimeout> | null = null;
+  let foregroundRecheckTimer: ReturnType<typeof setTimeout> | null = null;
+  let appStateSubscription: unknown = null;
+  let settled = false;
+
+  const pairingTimeoutMs =
+    typeof options?.pairingTimeoutMs === "number" &&
+    Number.isFinite(options.pairingTimeoutMs) &&
+    options.pairingTimeoutMs > 0
+      ? options.pairingTimeoutMs
+      : DEFAULT_WC_PAIRING_TIMEOUT_MS;
+
   activeWalletConnectAbort = () => {
     const cancelErr = new AuthError("WalletConnect pairing was cancelled.");
     deepLinkError = cancelErr;
@@ -1880,6 +3163,55 @@ async function connectViaNativeUniversalProvider(
     rejectLinkPromise(cancelErr);
   };
 
+  const checkSessionApprovalOnResume = (): void => {
+    if (settled) {
+      return;
+    }
+    if (extractCaip10EvmAddress(wcProvider)) {
+      settled = true;
+      resolveForegroundSession();
+      return;
+    }
+    if (foregroundRecheckTimer !== null) {
+      clearTimeout(foregroundRecheckTimer);
+    }
+    foregroundRecheckTimer = setTimeout(() => {
+      foregroundRecheckTimer = null;
+      if (!settled && extractCaip10EvmAddress(wcProvider)) {
+        settled = true;
+        resolveForegroundSession();
+      }
+    }, FOREGROUND_SESSION_RECHECK_MS);
+  };
+
+  if (platformOs !== "web") {
+    const rn = tryRequireReactNativeSync();
+    if (typeof rn?.AppState?.addEventListener === "function") {
+      try {
+        appStateSubscription = rn.AppState.addEventListener(
+          "change",
+          (nextState: string) => {
+            if (nextState === "active") {
+              checkSessionApprovalOnResume();
+            }
+          }
+        );
+      } catch {
+        // Non-fatal in pure Node/Vitest or web runtimes
+      }
+    }
+  }
+
+  const abortWithError = (authErr: AuthError): void => {
+    deepLinkError = authErr;
+    try {
+      wcProvider.abortPairingAttempt?.();
+    } catch {
+      // Non-fatal
+    }
+    rejectLinkPromise(authErr);
+  };
+
   const handleDisplayUri = (rawUri: string): void => {
     if (typeof rawUri !== "string" || rawUri.trim().length === 0) {
       return;
@@ -1889,23 +3221,58 @@ async function connectViaNativeUniversalProvider(
       options?.onDisplayUri?.(trimmedUri);
       return;
     }
+
     const targetUri = buildLaunchUri(trimmedUri);
-    void openDeepLinkUrl(targetUri).catch((err: unknown) => {
-      const authErr = new AuthError(
-        toAuthErrorMessage(
-          err,
-          `Unable to launch ${providerName} via deep link.`
-        )
+    void (async () => {
+      if (providerName === "WalletConnect") {
+        const hasWalletApp = await canOpenDeepLinkUrl("wc:");
+        if (!hasWalletApp) {
+          if (options?.onDisplayUri) {
+            options.onDisplayUri(trimmedUri);
+            return;
+          }
+          abortWithError(
+            new AuthError(
+              "No mobile WalletConnect wallet app was detected on this device."
+            )
+          );
+          return;
+        }
+      }
+
+      try {
+        await openDeepLinkUrl(targetUri);
+      } catch (err: unknown) {
+        if (providerName === "WalletConnect" && options?.onDisplayUri) {
+          options.onDisplayUri(trimmedUri);
+          return;
+        }
+        abortWithError(
+          new AuthError(
+            toAuthErrorMessage(
+              err,
+              `Unable to launch ${providerName} via deep link.`
+            )
+          )
+        );
+      }
+    })();
+  };
+
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    pairingTimer = setTimeout(() => {
+      const timeoutErr = new AuthError(
+        `${providerName} pairing timed out or was rejected by the wallet app. Please try again.`
       );
-      deepLinkError = authErr;
+      deepLinkError = timeoutErr;
       try {
         wcProvider.abortPairingAttempt?.();
       } catch {
         // Non-fatal
       }
-      rejectLinkPromise(authErr);
-    });
-  };
+      reject(timeoutErr);
+    }, pairingTimeoutMs);
+  });
 
   wcProvider.on("display_uri", handleDisplayUri);
   try {
@@ -1915,19 +3282,29 @@ async function connectViaNativeUniversalProvider(
           methods: [
             "eth_sendTransaction",
             "personal_sign",
-            "eth_signTypedData_v4"
+            "eth_signTypedData_v4",
+            "eth_signTypedData",
+            "wallet_switchEthereumChain",
+            "wallet_addEthereumChain"
           ],
-          chains: [ARBITRUM_SEPOLIA_CAIP2],
+          chains: [ARBITRUM_SEPOLIA_CAIP2, "eip155:1"],
           events: ["chainChanged", "accountsChanged"]
         }
       }
     });
 
-    await Promise.race([connectPromise, linkFailurePromise]);
+    await Promise.race([
+      connectPromise,
+      foregroundSessionPromise,
+      linkFailurePromise,
+      timeoutPromise
+    ]);
+    settled = true;
     if (deepLinkError) {
       throw deepLinkError;
     }
   } catch (err) {
+    settled = true;
     if (err instanceof AuthError) {
       throw err;
     }
@@ -1935,7 +3312,17 @@ async function connectViaNativeUniversalProvider(
       toAuthErrorMessage(err, `${providerName} connection failed.`)
     );
   } finally {
+    settled = true;
     activeWalletConnectAbort = null;
+    if (pairingTimer !== null) {
+      clearTimeout(pairingTimer);
+      pairingTimer = null;
+    }
+    if (foregroundRecheckTimer !== null) {
+      clearTimeout(foregroundRecheckTimer);
+      foregroundRecheckTimer = null;
+    }
+    detachSubscription(appStateSubscription);
     if (typeof wcProvider.off === "function") {
       wcProvider.off("display_uri", handleDisplayUri);
     } else if (typeof wcProvider.removeListener === "function") {
@@ -1948,6 +3335,15 @@ async function connectViaNativeUniversalProvider(
     throw new AuthError(
       `${providerName} did not return a valid EVM wallet address.`
     );
+  }
+
+  await tryEnsureArbitrumSepoliaChain(wcProvider);
+  if (sessionIncludesArbitrumSepolia(wcProvider)) {
+    try {
+      wcProvider.setDefaultChain?.(ARBITRUM_SEPOLIA_CAIP2);
+    } catch {
+      // Non-fatal: per-request chainId argument still scopes RPC calls
+    }
   }
 
   return {
@@ -2038,6 +3434,7 @@ async function connectWalletConnectConnection(options?: {
   readonly adapter?: WalletConnectAdapter;
   readonly onDisplayUri?: (uri: string) => void;
   readonly platformOs?: string;
+  readonly pairingTimeoutMs?: number;
 }): Promise<ExternalWalletConnection> {
   const projectId = options?.projectId?.trim() || getWalletConnectProjectId();
   if (!projectId) {
@@ -2077,7 +3474,8 @@ async function connectWalletConnectConnection(options?: {
     "WalletConnect",
     {
       onDisplayUri: options?.onDisplayUri,
-      platformOs: options?.platformOs
+      platformOs: options?.platformOs,
+      pairingTimeoutMs: options?.pairingTimeoutMs
     }
   );
 }
@@ -2138,7 +3536,8 @@ export async function signInWithWalletConnect(
     projectId: options?.projectId,
     adapter: options?.adapter,
     onDisplayUri: options?.onDisplayUri,
-    platformOs: options?.platformOs
+    platformOs: options?.platformOs,
+    pairingTimeoutMs: options?.pairingTimeoutMs
   });
 
   const validatedAddress = validateNonZeroEvmAddress(
@@ -2292,6 +3691,13 @@ export async function restoreExternalWalletSignerOnBoot(
     if (!restoredAddr || restoredAddr.toLowerCase() !== expectedLower) {
       return null;
     }
+    if (sessionIncludesArbitrumSepolia(wcProvider)) {
+      try {
+        wcProvider.setDefaultChain?.(ARBITRUM_SEPOLIA_CAIP2);
+      } catch {
+        // Non-fatal
+      }
+    }
     return createEip1193Signer(
       expectedAddress,
       wrapUniversalProviderAsEip1193(wcProvider)
@@ -2361,6 +3767,9 @@ export async function signOutSession(options?: {
   readonly storage?: AuthSessionStorage;
   readonly walletConnectAdapter?: WalletConnectAdapter | null;
 }): Promise<void> {
+  cancelActiveExternalWalletRpc("Sign-out cancelled pending wallet request.");
+  cancelActiveWalletConnectPairing();
+
   const wcAdapter = options?.walletConnectAdapter ?? customWalletConnectAdapter;
   if (wcAdapter && typeof wcAdapter.disconnect === "function") {
     try {

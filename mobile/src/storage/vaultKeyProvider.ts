@@ -83,6 +83,72 @@ interface ExpoSecureStoreModule {
   deleteItemAsync?(key: string): Promise<void>;
 }
 
+export interface SecureStoreLoaderHooks {
+  readonly dynamicImport?: () => Promise<unknown>;
+  readonly syncRequire?: () => unknown;
+}
+
+let customSecureStoreLoaderHooks: SecureStoreLoaderHooks | undefined = undefined;
+
+/**
+ * Injects custom `expo-secure-store` loader hooks for deterministic unit tests.
+ */
+export function setSecureStoreLoaderForTesting(
+  hooks: SecureStoreLoaderHooks | undefined
+): void {
+  customSecureStoreLoaderHooks = hooks;
+}
+
+/**
+ * Restores default `expo-secure-store` dynamic import + CJS require resolution.
+ */
+export function resetSecureStoreLoaderForTesting(): void {
+  customSecureStoreLoaderHooks = undefined;
+}
+
+function isExpoSecureStoreShape(
+  candidate: unknown
+): candidate is ExpoSecureStoreModule {
+  if (typeof candidate !== "object" || candidate === null) {
+    return false;
+  }
+  const record = candidate as Record<string, unknown>;
+  return (
+    typeof record.isAvailableAsync === "function" &&
+    typeof record.getItemAsync === "function" &&
+    typeof record.setItemAsync === "function"
+  );
+}
+
+/**
+ * Unwraps ESM, CommonJS, or `{ default: ... }` module wrappers into a typed
+ * `ExpoSecureStoreModule` when required methods exist.
+ */
+export function extractExpoSecureStoreModule(
+  candidate: unknown
+): ExpoSecureStoreModule | null {
+  if (isExpoSecureStoreShape(candidate)) {
+    return candidate;
+  }
+  if (typeof candidate === "object" && candidate !== null && "default" in candidate) {
+    const def = (candidate as { readonly default?: unknown }).default;
+    if (isExpoSecureStoreShape(def)) {
+      return def;
+    }
+  }
+  return null;
+}
+
+function extractErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message.trim().length > 0) {
+    return err.message.trim();
+  }
+  if (typeof err === "string" && err.trim().length > 0) {
+    return err.trim();
+  }
+  return fallback;
+}
+
 function isReactNativeRuntime(): boolean {
   const nav = (globalThis as { navigator?: { product?: string } }).navigator;
   return nav?.product === "ReactNative";
@@ -98,12 +164,74 @@ function getWebLocalStorage(): WebStorageLike | null {
   }
 }
 
-async function loadSecureStore(): Promise<ExpoSecureStoreModule | null> {
+interface SecureStoreResolution {
+  readonly store: ExpoSecureStoreModule | null;
+  readonly reason: string | null;
+}
+
+async function loadSecureStore(): Promise<SecureStoreResolution> {
+  let candidate: ExpoSecureStoreModule | null = null;
+  let loadFailureReason: string | null = null;
+
   try {
-    const mod = (await import("expo-secure-store")) as unknown as ExpoSecureStoreModule;
-    return (await mod.isAvailableAsync()) ? mod : null;
-  } catch {
-    return null;
+    const imported: unknown = customSecureStoreLoaderHooks?.dynamicImport
+      ? await customSecureStoreLoaderHooks.dynamicImport()
+      : await import("expo-secure-store");
+    candidate = extractExpoSecureStoreModule(imported);
+    if (!candidate) {
+      loadFailureReason = "dynamic import did not expose SecureStore methods";
+    }
+  } catch (err: unknown) {
+    loadFailureReason = extractErrorMessage(
+      err,
+      "dynamic import of expo-secure-store failed"
+    );
+  }
+
+  if (!candidate) {
+    try {
+      const required: unknown = customSecureStoreLoaderHooks?.syncRequire
+        ? customSecureStoreLoaderHooks.syncRequire()
+        : typeof require === "function"
+          ? require("expo-secure-store")
+          : null;
+      const fromRequire = extractExpoSecureStoreModule(required);
+      if (fromRequire) {
+        candidate = fromRequire;
+        loadFailureReason = null;
+      } else if (required !== null && !loadFailureReason) {
+        loadFailureReason =
+          "require('expo-secure-store') did not expose SecureStore methods";
+      }
+    } catch (reqErr: unknown) {
+      loadFailureReason = extractErrorMessage(
+        reqErr,
+        loadFailureReason ?? "require('expo-secure-store') failed"
+      );
+    }
+  }
+
+  if (!candidate) {
+    return {
+      store: null,
+      reason: loadFailureReason ?? "expo-secure-store module could not be loaded"
+    };
+  }
+
+  try {
+    const available = await candidate.isAvailableAsync();
+    if (!available) {
+      return {
+        store: null,
+        reason: "ExpoSecureStore.isAvailableAsync() returned false"
+      };
+    }
+    return { store: candidate, reason: null };
+  } catch (err: unknown) {
+    return {
+      store: null,
+      reason: `ExpoSecureStore.isAvailableAsync() threw: ${extractErrorMessage(err, "unknown error")}`
+    };
   }
 }
 
@@ -113,7 +241,7 @@ async function loadSecureStore(): Promise<ExpoSecureStoreModule | null> {
  * regenerating the key on every launch would silently orphan encrypted data.
  */
 export async function createPlatformKeyStore(): Promise<SecureKeyStore> {
-  const secureStore = await loadSecureStore();
+  const { store: secureStore, reason } = await loadSecureStore();
   if (secureStore) {
     return {
       getItem: (key) => secureStore.getItemAsync(key),
@@ -126,8 +254,10 @@ export async function createPlatformKeyStore(): Promise<SecureKeyStore> {
   }
 
   if (isReactNativeRuntime()) {
+    const baseMessage =
+      "Secure keystore is unavailable on this device; refusing to open the local vault.";
     throw new VaultKeyUnavailableError(
-      "Secure keystore is unavailable on this device; refusing to open the local vault."
+      reason ? `${baseMessage} (${reason})` : baseMessage
     );
   }
 

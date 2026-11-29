@@ -14,6 +14,7 @@ import { randomBytes } from "ethers";
 import { z } from "zod";
 import { verifyWorkoutProofSignature } from "./cryptoService";
 import { DEMO_VERIFYING_CONTRACT, getRewardGateAddress } from "./l2ContractService";
+import { installSubtleSha256Shim } from "../runtime/cryptoShim";
 
 export type AnonymizedFeedInsert = z.infer<typeof AnonymizedFeedInsertSchema>;
 export type PeerCheerInsert = z.infer<typeof PeerCheerInsertSchema>;
@@ -34,7 +35,96 @@ export interface PublishMilestoneResult {
 export interface SendCheerResult {
   readonly success: boolean;
   readonly mode: ServiceMode;
+  readonly error?: string;
 }
+
+export interface DeleteFeedPostResult {
+  readonly success: boolean;
+  readonly mode: ServiceMode;
+  readonly error?: string;
+}
+
+export interface EncryptedVaultBackupRecord {
+  readonly wallet_address: Address;
+  readonly ciphertext: string;
+  readonly iv: string;
+  readonly schema_version: number;
+  readonly updated_at: string;
+}
+
+export interface EncryptedVaultBackupUpsertInput {
+  readonly walletAddress: Address;
+  readonly ciphertext: string;
+  readonly iv: string;
+  readonly schemaVersion?: number;
+}
+
+export interface EncryptedVaultBackupResult {
+  readonly record: EncryptedVaultBackupRecord;
+  readonly mode: ServiceMode;
+}
+
+const E2eeWalletAddressSchema = z
+  .string()
+  .regex(/^0x[a-fA-F0-9]{40}$/, "Invalid Ethereum wallet address format")
+  .transform((value) => value.toLowerCase() as Address);
+
+export const EncryptedVaultBackupUpsertSchema = z
+  .object({
+    wallet_address: E2eeWalletAddressSchema,
+    ciphertext: z.string().min(1).max(262_144),
+    iv: z.string().min(16).max(128),
+    schema_version: z.number().int().min(1).default(1)
+  })
+  .strict();
+
+export interface GoogleEmbeddedWalletBackupRecord {
+  readonly google_user_id: string;
+  readonly wallet_address: Address;
+  readonly encrypted_private_key: string;
+  readonly iv: string;
+  readonly schema_version: number;
+  readonly updated_at: string;
+}
+
+export interface GoogleEmbeddedWalletBackupUpsertInput {
+  readonly googleUserId: string;
+  readonly walletAddress: Address;
+  readonly encryptedPrivateKey: string;
+  readonly iv: string;
+  readonly schemaVersion?: number;
+}
+
+export interface GoogleEmbeddedWalletBackupResult {
+  readonly record: GoogleEmbeddedWalletBackupRecord;
+  readonly mode: ServiceMode;
+}
+
+const PLAINTEXT_PRIVATE_KEY_REGEX = /^0x[0-9a-fA-F]{64}$/;
+
+const GoogleUserIdSchema = z
+  .string()
+  .trim()
+  .min(1, "Google user ID must be a non-empty string")
+  .max(256, "Google user ID exceeds maximum length")
+  .transform((value) => value.toLowerCase());
+
+export const GoogleEmbeddedWalletBackupUpsertSchema = z
+  .object({
+    google_user_id: GoogleUserIdSchema,
+    wallet_address: E2eeWalletAddressSchema,
+    encrypted_private_key: z
+      .string()
+      .min(1)
+      .max(16_384)
+      .refine(
+        (value) => !PLAINTEXT_PRIVATE_KEY_REGEX.test(value.trim()),
+        "Plaintext private keys must never be transmitted to remote storage."
+      ),
+    iv: z.string().min(16).max(128),
+    schema_version: z.number().int().min(1).default(1)
+  })
+  .strict();
 
 /**
  * Prohibited biometric keys list to strictly prevent data sovereignty violations.
@@ -260,6 +350,11 @@ export const DEFAULT_FALLBACK_CHEER_COUNTS: Readonly<Record<string, number>> = {
 // In-memory fallback state preserving UI responsiveness and real local progression
 let localFeedItems: AnonymizedFeedRecord[] = [...DEFAULT_FALLBACK_FEED_ITEMS];
 let localCheerCounts: Record<string, number> = { ...DEFAULT_FALLBACK_CHEER_COUNTS };
+const localEncryptedVaultBackups = new Map<string, EncryptedVaultBackupRecord>();
+const localGoogleEmbeddedWalletBackups = new Map<
+  string,
+  GoogleEmbeddedWalletBackupRecord
+>();
 const seenVerifiedClaimKeys = new Set<string>();
 const seenVerifiedProofHashes = new Set<string>();
 const cheeredPairKeys = new Set<string>();
@@ -284,6 +379,8 @@ export function resetFeedVerificationStateForTesting(): void {
 export function resetLocalFeedStore(): void {
   localFeedItems = [...DEFAULT_FALLBACK_FEED_ITEMS];
   localCheerCounts = { ...DEFAULT_FALLBACK_CHEER_COUNTS };
+  localEncryptedVaultBackups.clear();
+  localGoogleEmbeddedWalletBackups.clear();
   resetFeedVerificationStateForTesting();
 }
 
@@ -498,6 +595,7 @@ export function getSupabaseClient(): SupabaseClient | null {
   }
 
   try {
+    installSubtleSha256Shim();
     cachedClient = createClient(url, anonKey, {
       auth: {
         flowType: "pkce",
@@ -729,24 +827,22 @@ function isPostgresUniqueViolation(err: {
 export async function sendPeerCheer(
   feedId: string,
   senderPseudonym: string
-): Promise<{
-  success: boolean;
-  mode: ServiceMode;
-}> {
+): Promise<SendCheerResult> {
   const validated = PeerCheerInsertSchema.parse({
-    feed_id: feedId,
+    feed_id: feedId.trim(),
     sender_pseudonym: senderPseudonym
   });
+  const normalizedFeedId = validated.feed_id.toLowerCase();
   const normalizedSender = normalizeSenderPseudonym(validated.sender_pseudonym);
 
   const dedupKey = makePeerCheerDedupKey(
-    validated.feed_id,
+    normalizedFeedId,
     normalizedSender
   );
   if (cheeredPairKeys.has(dedupKey) || inFlightCheerKeys.has(dedupKey)) {
     throw new DuplicateCheerError(
       DUPLICATE_CHEER_ERROR_MESSAGE,
-      validated.feed_id,
+      normalizedFeedId,
       normalizedSender
     );
   }
@@ -755,8 +851,8 @@ export async function sendPeerCheer(
   try {
     const client = getSupabaseClient();
     if (!client) {
-      recordLocalCheeredPair(validated.feed_id, normalizedSender);
-      recordLocalCheer(validated.feed_id);
+      recordLocalCheeredPair(normalizedFeedId, normalizedSender);
+      recordLocalCheer(normalizedFeedId);
       return {
         success: true,
         mode: "local-fallback"
@@ -766,7 +862,7 @@ export async function sendPeerCheer(
     const { error } = await client
       .from("peer_cheers")
       .insert({
-        feed_id: validated.feed_id,
+        feed_id: normalizedFeedId,
         sender_pseudonym: normalizedSender
       })
       .select("id, feed_id, sender_pseudonym, created_at")
@@ -774,22 +870,26 @@ export async function sendPeerCheer(
 
     if (error) {
       if (isPostgresUniqueViolation(error)) {
-        recordLocalCheeredPair(validated.feed_id, normalizedSender);
+        recordLocalCheeredPair(normalizedFeedId, normalizedSender);
         throw new DuplicateCheerError(
           DUPLICATE_CHEER_ERROR_MESSAGE,
-          validated.feed_id,
+          normalizedFeedId,
           normalizedSender
         );
       }
-      recordLocalCheer(validated.feed_id);
+      const message =
+        typeof error.message === "string" && error.message.trim().length > 0
+          ? error.message.trim()
+          : "Unable to record peer cheer in Supabase.";
       return {
-        success: true,
-        mode: "local-fallback"
+        success: false,
+        mode: "live",
+        error: message
       };
     }
 
-    recordLocalCheeredPair(validated.feed_id, normalizedSender);
-    recordLocalCheer(validated.feed_id);
+    recordLocalCheeredPair(normalizedFeedId, normalizedSender);
+    recordLocalCheer(normalizedFeedId);
     return {
       success: true,
       mode: "live"
@@ -798,12 +898,417 @@ export async function sendPeerCheer(
     if (isDuplicateCheerError(err)) {
       throw err;
     }
-    recordLocalCheer(validated.feed_id);
+    const message =
+      err instanceof Error && err.message.trim().length > 0
+        ? err.message.trim()
+        : "Unable to reach Supabase to record peer cheer.";
+    return {
+      success: false,
+      mode: "live",
+      error: message
+    };
+  } finally {
+    inFlightCheerKeys.delete(dedupKey);
+  }
+}
+
+const FEED_POST_DELETE_UUID_REGEX =
+  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+const FEED_PSEUDONYM_REGEX = /^[a-z0-9_-]{3,64}$/;
+
+/**
+ * Deletes an anonymized feed post owned by `userPseudonym` from Supabase
+ * `anonymized_feed` (and local fallback cache), normalizing both `feedId` and
+ * `userPseudonym` to lowercase and scoping deletion strictly to both `id` and
+ * `user_pseudonym`. Associated `peer_cheers` rows cascade on delete.
+ */
+export async function deleteAnonymizedFeedPost(
+  feedId: string,
+  userPseudonym: string
+): Promise<DeleteFeedPostResult> {
+  const normalizedFeedId =
+    typeof feedId === "string" ? feedId.trim().toLowerCase() : "";
+  const normalizedPseudonym =
+    typeof userPseudonym === "string"
+      ? normalizeSenderPseudonym(userPseudonym)
+      : "";
+
+  if (!normalizedFeedId || !FEED_PSEUDONYM_REGEX.test(normalizedPseudonym)) {
+    return {
+      success: false,
+      mode: getSupabaseClient() ? "live" : "local-fallback",
+      error: "Invalid feed post identifier or user pseudonym."
+    };
+  }
+
+  const removeFromLocalCache = (): boolean => {
+    const idx = localFeedItems.findIndex(
+      (item) =>
+        item.id.trim().toLowerCase() === normalizedFeedId &&
+        normalizeSenderPseudonym(item.user_pseudonym) === normalizedPseudonym
+    );
+    if (idx < 0) {
+      return false;
+    }
+    const [removed] = localFeedItems.splice(idx, 1);
+    if (removed) {
+      delete localCheerCounts[removed.id];
+      seenVerifiedProofHashes.delete(removed.proof_hash.toLowerCase());
+    }
+    return true;
+  };
+
+  const client = getSupabaseClient();
+  if (!client) {
+    const removed = removeFromLocalCache();
+    if (!removed) {
+      return {
+        success: false,
+        mode: "local-fallback",
+        error: "You can only delete your own feed posts."
+      };
+    }
     return {
       success: true,
       mode: "local-fallback"
     };
-  } finally {
-    inFlightCheerKeys.delete(dedupKey);
+  }
+
+  if (!FEED_POST_DELETE_UUID_REGEX.test(normalizedFeedId)) {
+    return {
+      success: false,
+      mode: "live",
+      error: "Invalid feed post UUID format."
+    };
+  }
+
+  try {
+    const { data, error } = await client
+      .from("anonymized_feed")
+      .delete()
+      .eq("id", normalizedFeedId)
+      .eq("user_pseudonym", normalizedPseudonym)
+      .select("id");
+
+    if (error) {
+      const message =
+        typeof error.message === "string" && error.message.trim().length > 0
+          ? error.message.trim()
+          : "Unable to delete feed post in Supabase.";
+      return {
+        success: false,
+        mode: "live",
+        error: message
+      };
+    }
+
+    if (!Array.isArray(data) || data.length === 0) {
+      return {
+        success: false,
+        mode: "live",
+        error:
+          "Feed post could not be deleted. You can only delete your own posts."
+      };
+    }
+
+    removeFromLocalCache();
+    return {
+      success: true,
+      mode: "live"
+    };
+  } catch (err) {
+    const message =
+      err instanceof Error && err.message.trim().length > 0
+        ? err.message.trim()
+        : "Unable to reach Supabase to delete feed post.";
+    return {
+      success: false,
+      mode: "live",
+      error: message
+    };
+  }
+}
+
+/**
+ * Pushes an opaque client-side AES-256-GCM encrypted vault backup keyed by lowercase
+ * `wallet_address` to Supabase `encrypted_vault_backups`.
+ * Enforces strict Zod validation and zero raw biometric leakage; encryption keys and
+ * plaintext physiological state must never leave the device.
+ */
+export async function pushEncryptedVaultBackup(
+  input: EncryptedVaultBackupUpsertInput
+): Promise<EncryptedVaultBackupResult> {
+  assertZeroRawBiometrics(input);
+
+  const normalizedPayload = EncryptedVaultBackupUpsertSchema.parse({
+    wallet_address: input.walletAddress,
+    ciphertext: input.ciphertext,
+    iv: input.iv,
+    schema_version: input.schemaVersion ?? 1
+  });
+  assertZeroRawBiometrics(normalizedPayload);
+
+  const nowIso = new Date().toISOString();
+  const upsertRow: EncryptedVaultBackupRecord = {
+    wallet_address: normalizedPayload.wallet_address,
+    ciphertext: normalizedPayload.ciphertext,
+    iv: normalizedPayload.iv,
+    schema_version: normalizedPayload.schema_version,
+    updated_at: nowIso
+  };
+
+  const client = getSupabaseClient();
+  if (!client) {
+    localEncryptedVaultBackups.set(normalizedPayload.wallet_address, upsertRow);
+    return {
+      record: upsertRow,
+      mode: "local-fallback"
+    };
+  }
+
+  try {
+    const { data, error } = await client
+      .from("encrypted_vault_backups")
+      .upsert(upsertRow, { onConflict: "wallet_address" })
+      .select("wallet_address, ciphertext, iv, schema_version, updated_at")
+      .single();
+
+    if (error || !data) {
+      localEncryptedVaultBackups.set(normalizedPayload.wallet_address, upsertRow);
+      return {
+        record: upsertRow,
+        mode: "local-fallback"
+      };
+    }
+
+    const row = data as {
+      wallet_address: string;
+      ciphertext: string;
+      iv: string;
+      schema_version: number;
+      updated_at: string;
+    };
+    const liveRecord: EncryptedVaultBackupRecord = {
+      wallet_address: E2eeWalletAddressSchema.parse(row.wallet_address),
+      ciphertext: row.ciphertext,
+      iv: row.iv,
+      schema_version: row.schema_version,
+      updated_at: row.updated_at
+    };
+    localEncryptedVaultBackups.set(liveRecord.wallet_address, liveRecord);
+    return {
+      record: liveRecord,
+      mode: "live"
+    };
+  } catch {
+    localEncryptedVaultBackups.set(normalizedPayload.wallet_address, upsertRow);
+    return {
+      record: upsertRow,
+      mode: "local-fallback"
+    };
+  }
+}
+
+/**
+ * Pulls the encrypted vault backup record for `walletAddress` from Supabase
+ * `encrypted_vault_backups`, falling back to local fallback cache when offline
+ * or unconfigured. Returns null if no backup exists for the wallet.
+ */
+export async function pullEncryptedVaultBackup(
+  walletAddress: Address
+): Promise<EncryptedVaultBackupRecord | null> {
+  const normalizedAddress = E2eeWalletAddressSchema.parse(walletAddress);
+  const client = getSupabaseClient();
+  if (!client) {
+    return localEncryptedVaultBackups.get(normalizedAddress) ?? null;
+  }
+
+  try {
+    const { data, error } = await client
+      .from("encrypted_vault_backups")
+      .select("wallet_address, ciphertext, iv, schema_version, updated_at")
+      .eq("wallet_address", normalizedAddress)
+      .maybeSingle();
+
+    if (error) {
+      return localEncryptedVaultBackups.get(normalizedAddress) ?? null;
+    }
+    if (!data) {
+      return null;
+    }
+
+    const row = data as {
+      wallet_address: string;
+      ciphertext: string;
+      iv: string;
+      schema_version: number;
+      updated_at: string;
+    };
+    const parsed: EncryptedVaultBackupRecord = {
+      wallet_address: E2eeWalletAddressSchema.parse(row.wallet_address),
+      ciphertext: row.ciphertext,
+      iv: row.iv,
+      schema_version: row.schema_version,
+      updated_at: row.updated_at
+    };
+    localEncryptedVaultBackups.set(normalizedAddress, parsed);
+    return parsed;
+  } catch {
+    return localEncryptedVaultBackups.get(normalizedAddress) ?? null;
+  }
+}
+
+/**
+ * Pushes a PIN-protected E2EE Google-embedded wallet backup keyed by normalized
+ * `google_user_id` to Supabase `google_embedded_vault_backups`.
+ * Rejects raw biometric fields and plaintext 32-byte private key hex strings.
+ */
+export async function pushGoogleEmbeddedWalletBackup(
+  input: GoogleEmbeddedWalletBackupUpsertInput
+): Promise<GoogleEmbeddedWalletBackupResult> {
+  assertZeroRawBiometrics(input);
+  if (
+    typeof input.encryptedPrivateKey === "string" &&
+    PLAINTEXT_PRIVATE_KEY_REGEX.test(input.encryptedPrivateKey.trim())
+  ) {
+    throw new Error(
+      "Plaintext private keys must never be transmitted to remote storage."
+    );
+  }
+
+  const normalizedPayload = GoogleEmbeddedWalletBackupUpsertSchema.parse({
+    google_user_id: input.googleUserId,
+    wallet_address: input.walletAddress,
+    encrypted_private_key: input.encryptedPrivateKey,
+    iv: input.iv,
+    schema_version: input.schemaVersion ?? 1
+  });
+  assertZeroRawBiometrics(normalizedPayload);
+
+  const nowIso = new Date().toISOString();
+  const upsertRow: GoogleEmbeddedWalletBackupRecord = {
+    google_user_id: normalizedPayload.google_user_id,
+    wallet_address: normalizedPayload.wallet_address,
+    encrypted_private_key: normalizedPayload.encrypted_private_key,
+    iv: normalizedPayload.iv,
+    schema_version: normalizedPayload.schema_version,
+    updated_at: nowIso
+  };
+
+  const client = getSupabaseClient();
+  if (!client) {
+    localGoogleEmbeddedWalletBackups.set(
+      normalizedPayload.google_user_id,
+      upsertRow
+    );
+    return {
+      record: upsertRow,
+      mode: "local-fallback"
+    };
+  }
+
+  try {
+    const { data, error } = await client
+      .from("google_embedded_vault_backups")
+      .upsert(upsertRow, { onConflict: "google_user_id" })
+      .select(
+        "google_user_id, wallet_address, encrypted_private_key, iv, schema_version, updated_at"
+      )
+      .single();
+
+    if (error || !data) {
+      localGoogleEmbeddedWalletBackups.set(
+        normalizedPayload.google_user_id,
+        upsertRow
+      );
+      return {
+        record: upsertRow,
+        mode: "local-fallback"
+      };
+    }
+
+    const row = data as {
+      google_user_id: string;
+      wallet_address: string;
+      encrypted_private_key: string;
+      iv: string;
+      schema_version: number;
+      updated_at: string;
+    };
+    const liveRecord: GoogleEmbeddedWalletBackupRecord = {
+      google_user_id: GoogleUserIdSchema.parse(row.google_user_id),
+      wallet_address: E2eeWalletAddressSchema.parse(row.wallet_address),
+      encrypted_private_key: row.encrypted_private_key,
+      iv: row.iv,
+      schema_version: row.schema_version,
+      updated_at: row.updated_at
+    };
+    localGoogleEmbeddedWalletBackups.set(liveRecord.google_user_id, liveRecord);
+    return {
+      record: liveRecord,
+      mode: "live"
+    };
+  } catch {
+    localGoogleEmbeddedWalletBackups.set(
+      normalizedPayload.google_user_id,
+      upsertRow
+    );
+    return {
+      record: upsertRow,
+      mode: "local-fallback"
+    };
+  }
+}
+
+/**
+ * Pulls the PIN-protected E2EE Google-embedded wallet backup record for `googleUserId`
+ * from Supabase `google_embedded_vault_backups`, falling back to local fallback cache
+ * when offline or unconfigured. Returns null directly when live query finds no row.
+ */
+export async function pullGoogleEmbeddedWalletBackup(
+  googleUserId: string
+): Promise<GoogleEmbeddedWalletBackupRecord | null> {
+  const normalizedId = GoogleUserIdSchema.parse(googleUserId);
+  const client = getSupabaseClient();
+  if (!client) {
+    return localGoogleEmbeddedWalletBackups.get(normalizedId) ?? null;
+  }
+
+  try {
+    const { data, error } = await client
+      .from("google_embedded_vault_backups")
+      .select(
+        "google_user_id, wallet_address, encrypted_private_key, iv, schema_version, updated_at"
+      )
+      .eq("google_user_id", normalizedId)
+      .maybeSingle();
+
+    if (error) {
+      return localGoogleEmbeddedWalletBackups.get(normalizedId) ?? null;
+    }
+    if (!data) {
+      return null;
+    }
+
+    const row = data as {
+      google_user_id: string;
+      wallet_address: string;
+      encrypted_private_key: string;
+      iv: string;
+      schema_version: number;
+      updated_at: string;
+    };
+    const parsed: GoogleEmbeddedWalletBackupRecord = {
+      google_user_id: GoogleUserIdSchema.parse(row.google_user_id),
+      wallet_address: E2eeWalletAddressSchema.parse(row.wallet_address),
+      encrypted_private_key: row.encrypted_private_key,
+      iv: row.iv,
+      schema_version: row.schema_version,
+      updated_at: row.updated_at
+    };
+    localGoogleEmbeddedWalletBackups.set(normalizedId, parsed);
+    return parsed;
+  } catch {
+    return localGoogleEmbeddedWalletBackups.get(normalizedId) ?? null;
   }
 }
