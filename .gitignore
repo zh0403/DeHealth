@@ -23,4 +23,7 @@ build_report/
 # Expo local dev state
 .expo/
 
+# Local AI agent instructions (untracked)
 .agents/
+AGENTS.md
+GEMINI.md
