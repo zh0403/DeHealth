@@ -21,6 +21,7 @@ import {
   scaleExercisesForFatigue,
   createDefaultExercises,
   generate14DayPlan,
+  getWeeklyTrainingDaySlots,
   calculateRollingWeightAverage,
   evaluateBiWeeklyReview,
   scaleFoodPresetPortion
@@ -391,9 +392,38 @@ describe("AdaptivePlanEngine Service Suite", () => {
       expect(cycle.dailyPlans[0]!.exercises[0]!.scaledForFatigue).toBe(true);
       expect(cycle.dailyPlans[0]!.exercises[0]!.sets).toBe(3); // 4 * 0.7 = 2.8 -> 3
 
-      // Day 2 must NOT be scaled
+      // Day 2 is a scheduled rest day for 3d/wk; Day 3 is the next training day and must NOT be scaled
       expect(cycle.dailyPlans[1]!.isFatigueScaled).toBe(false);
-      expect(cycle.dailyPlans[1]!.exercises[0]!.scaledForFatigue).toBe(false);
+      expect(cycle.dailyPlans[1]!.exercises).toHaveLength(0);
+      expect(cycle.dailyPlans[2]!.isFatigueScaled).toBe(false);
+      expect(cycle.dailyPlans[2]!.exercises.length).toBeGreaterThan(0);
+      expect(cycle.dailyPlans[2]!.exercises[0]!.scaledForFatigue).toBe(false);
+    });
+
+    it("schedules exactly weeklyWorkoutFrequency training days per week and marks remaining days as rest (ONB-02)", () => {
+      const startDate = 1_700_000_000_000;
+      for (let freq = 1; freq <= 7; freq += 1) {
+        const bio: UserBiometrics = {
+          ...DEFAULT_BASELINE_BIOMETRICS,
+          weeklyWorkoutFrequency: freq
+        };
+        const cycle = generate14DayPlan(bio, startDate, null, 1);
+        const week1 = cycle.dailyPlans.slice(0, 7);
+        const week2 = cycle.dailyPlans.slice(7, 14);
+
+        const week1TrainingDays = week1.filter((d) => d.exercises.length > 0);
+        const week1RestDays = week1.filter((d) => d.exercises.length === 0);
+        const week2TrainingDays = week2.filter((d) => d.exercises.length > 0);
+        const week2RestDays = week2.filter((d) => d.exercises.length === 0);
+
+        expect(getWeeklyTrainingDaySlots(freq)).toHaveLength(freq);
+        expect(week1TrainingDays).toHaveLength(freq);
+        expect(week1RestDays).toHaveLength(7 - freq);
+        expect(week2TrainingDays).toHaveLength(freq);
+        expect(week2RestDays).toHaveLength(7 - freq);
+        // Day 1 is always an active training day
+        expect(week1[0]!.exercises.length).toBeGreaterThan(0);
+      }
     });
   });
 

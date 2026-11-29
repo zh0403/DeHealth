@@ -220,10 +220,17 @@ describe("device OAuth, external wallet pairing and boot restore hardening", () 
         };
       };
       expect(params.optionalNamespaces.eip155.chains).toEqual([
-        "eip155:421614"
+        "eip155:421614",
+        "eip155:1"
       ]);
       expect(params.optionalNamespaces.eip155.methods).toEqual(
-        expect.arrayContaining(["personal_sign", "eth_signTypedData_v4"])
+        expect.arrayContaining([
+          "eth_sendTransaction",
+          "personal_sign",
+          "eth_signTypedData_v4",
+          "wallet_switchEthereumChain",
+          "wallet_addEthereumChain"
+        ])
       );
     });
 

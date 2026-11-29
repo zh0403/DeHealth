@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   installCryptoShim,
+  installSubtleSha256Shim,
   SecureRandomUnavailableError
 } from "../runtime/cryptoShim";
 
@@ -77,5 +78,53 @@ describe("PRIV-01/SOV-01 support: secure randomness shim", () => {
     const outcome = installCryptoShim(host);
     expect(["expo-crypto", "fail-closed"]).toContain(outcome);
     expect(typeof host.crypto?.getRandomValues).toBe("function");
+    expect(typeof host.crypto?.subtle?.digest).toBe("function");
+  });
+
+  it("polyfills crypto.subtle.digest('SHA-256') for S256 PKCE on Hermes/Expo Go and preserves native subtle.digest", async () => {
+    const host = bareHost();
+    expect(installCryptoShim(host, () => expoStub)).toBe("expo-crypto");
+    expect(typeof host.crypto?.subtle?.digest).toBe("function");
+
+    // NIST FIPS 180-4 SHA-256("abc") vector
+    const inputBytes = new Uint8Array([0x61, 0x62, 0x63]);
+    const digestFromUint8 = await host.crypto!.subtle!.digest!(
+      "SHA-256",
+      inputBytes
+    );
+    expect(digestFromUint8).toBeInstanceOf(ArrayBuffer);
+    expect(digestFromUint8.byteLength).toBe(32);
+    const hexFromUint8 = Array.from(new Uint8Array(digestFromUint8))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    expect(hexFromUint8).toBe(
+      "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+
+    // Supports object algorithm form { name: "sha-256" } and raw ArrayBuffer input
+    const digestFromBuffer = await host.crypto!.subtle!.digest!(
+      { name: "sha-256" },
+      inputBytes.buffer
+    );
+    const hexFromBuffer = Array.from(new Uint8Array(digestFromBuffer))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    expect(hexFromBuffer).toBe(hexFromUint8);
+
+    // Rejects unsupported digest algorithms cleanly
+    await expect(
+      host.crypto!.subtle!.digest!("SHA-1", inputBytes)
+    ).rejects.toThrow(/only SHA-256 is polyfilled/i);
+
+    // Preserves native crypto.subtle.digest when already provided (Web/Node)
+    const nativeDigest = vi.fn().mockResolvedValue(new ArrayBuffer(32));
+    const webHost = {
+      crypto: {
+        getRandomValues: <T extends ArrayBufferView>(a: T): T => a,
+        subtle: { digest: nativeDigest }
+      }
+    } as unknown as Host;
+    expect(installSubtleSha256Shim(webHost)).toBe("native");
+    expect(webHost.crypto?.subtle?.digest).toBe(nativeDigest);
   });
 });

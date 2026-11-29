@@ -7,6 +7,7 @@ import {
   DataSovereigntyViolationError,
   DEFAULT_FALLBACK_CHEER_COUNTS,
   DEFAULT_FALLBACK_FEED_ITEMS,
+  deleteAnonymizedFeedPost,
   DuplicateCheerError,
   FeedProofVerificationError,
   fetchAnonymizedFeed,
@@ -24,6 +25,10 @@ import {
   normalizeSenderPseudonym,
   PROHIBITED_BIOMETRIC_KEYS,
   publishProofMilestone,
+  pullEncryptedVaultBackup,
+  pullGoogleEmbeddedWalletBackup,
+  pushEncryptedVaultBackup,
+  pushGoogleEmbeddedWalletBackup,
   resetFeedVerificationStateForTesting,
   resetLocalFeedStore,
   seedLocalFeedStore,
@@ -506,10 +511,10 @@ describe("Milestone 2 R3: Supabase Service Unit Test Suite", () => {
       expect(result.data.user_pseudonym).toBe("socket_drop_hero");
     });
 
-    it("sendPeerCheer falls back to local cheer recording when remote insert fails", async () => {
+    it("sendPeerCheer returns { success: false, error } without faking local cheer when remote insert returns 401/error", async () => {
       const singleMock = vi.fn().mockResolvedValue({
         data: null,
-        error: { message: "table locks exceeded" }
+        error: { status: 401, message: "401 Unauthorized" }
       });
       const selectMock = vi.fn().mockReturnValue({ single: singleMock });
       const insertMock = vi.fn().mockReturnValue({ select: selectMock });
@@ -522,14 +527,17 @@ describe("Milestone 2 R3: Supabase Service Unit Test Suite", () => {
 
       const result = await sendPeerCheer(feedId, "cheer_offline");
 
-      expect(result.mode).toBe("local-fallback");
-      expect(result.success).toBe(true);
+      expect(result).toEqual({
+        success: false,
+        mode: "live",
+        error: "401 Unauthorized"
+      });
 
       const counts = getLocalFallbackCheerCounts();
-      expect(counts[feedId]).toBe(initialCheers + 1);
+      expect(counts[feedId]).toBe(initialCheers);
     });
 
-    it("sendPeerCheer falls back to local cheer recording when remote insert throws exception", async () => {
+    it("sendPeerCheer returns { success: false, error } without faking local cheer when remote insert throws exception", async () => {
       const insertMock = vi.fn().mockImplementation(() => {
         throw new Error("Timeout waiting for gateway");
       });
@@ -542,11 +550,14 @@ describe("Milestone 2 R3: Supabase Service Unit Test Suite", () => {
 
       const result = await sendPeerCheer(feedId, "cheer_offline_2");
 
-      expect(result.mode).toBe("local-fallback");
-      expect(result.success).toBe(true);
+      expect(result).toEqual({
+        success: false,
+        mode: "live",
+        error: "Timeout waiting for gateway"
+      });
 
       const counts = getLocalFallbackCheerCounts();
-      expect(counts[feedId]).toBe(initialCheers + 1);
+      expect(counts[feedId]).toBe(initialCheers);
     });
   });
 
@@ -1490,9 +1501,13 @@ describe("Milestone 2 R3: Supabase Service Unit Test Suite", () => {
       const fromMock = vi.fn().mockReturnValue({ insert: insertMock });
       setSupabaseClient({ from: fromMock } as unknown as SupabaseClient);
 
-      // 1. Non-23505 server error falls back locally AND rolls back dedup reservation
+      // 1. Non-23505 server error returns failure AND rolls back dedup reservation
       const failedServerResult = await sendPeerCheer(FEED_A, "retry_server_user");
-      expect(failedServerResult).toEqual({ success: true, mode: "local-fallback" });
+      expect(failedServerResult).toEqual({
+        success: false,
+        mode: "live",
+        error: "503 Service Unavailable"
+      });
       expect(hasLocalPeerCheered(FEED_A, "retry_server_user")).toBe(false);
       expect(getCheeredFeedIdsForSender("retry_server_user")).toEqual({});
 
@@ -1501,9 +1516,13 @@ describe("Milestone 2 R3: Supabase Service Unit Test Suite", () => {
       expect(retriedServerResult).toEqual({ success: true, mode: "live" });
       expect(hasLocalPeerCheered(FEED_A, "retry_server_user")).toBe(true);
 
-      // 2. Thrown network error falls back locally AND rolls back dedup reservation
+      // 2. Thrown network error returns failure AND rolls back dedup reservation
       const thrownResult = await sendPeerCheer(FEED_B, "retry_throw_user");
-      expect(thrownResult).toEqual({ success: true, mode: "local-fallback" });
+      expect(thrownResult).toEqual({
+        success: false,
+        mode: "live",
+        error: "Socket hang up"
+      });
       expect(hasLocalPeerCheered(FEED_B, "retry_throw_user")).toBe(false);
       expect(getCheeredFeedIdsForSender("retry_throw_user")).toEqual({});
 
@@ -1575,6 +1594,400 @@ describe("Milestone 2 R3: Supabase Service Unit Test Suite", () => {
       });
       expect(hasLocalPeerCheered(FEED_B, "  iron_supporter ")).toBe(true);
       expect(hasLocalPeerCheered(FEED_B, "IRON_SUPPORTER")).toBe(true);
+    });
+  });
+
+  describe("Zero-Knowledge E2EE Encrypted Vault Backups", () => {
+    it("pushes and pulls encrypted vault backups in local-fallback mode with lowercase address normalization", async () => {
+      const mixedAddress =
+        "0xAbCdEf1234567890aBcDeF1234567890AbCdEf12" as Address;
+
+      const pushResult = await pushEncryptedVaultBackup({
+        walletAddress: mixedAddress,
+        ciphertext: "U2FsdGVkX1+opaqueCiphertextPayload==",
+        iv: "MTIzNDU2Nzg5MDEyMzQ1Ng==",
+        schemaVersion: 1
+      });
+
+      expect(pushResult.mode).toBe("local-fallback");
+      expect(pushResult.record.wallet_address).toBe(mixedAddress.toLowerCase());
+      expect(pushResult.record.schema_version).toBe(1);
+
+      const pulled = await pullEncryptedVaultBackup(mixedAddress);
+      expect(pulled).not.toBeNull();
+      expect(pulled!.wallet_address).toBe(mixedAddress.toLowerCase());
+      expect(pulled!.ciphertext).toBe("U2FsdGVkX1+opaqueCiphertextPayload==");
+      expect(pulled!.iv).toBe("MTIzNDU2Nzg5MDEyMzQ1Ng==");
+
+      const empty = await pullEncryptedVaultBackup(
+        Wallet.createRandom().address as Address
+      );
+      expect(empty).toBeNull();
+    });
+
+    it("rejects any payload leaking raw biometric keys before Supabase transmission", async () => {
+      const addr = Wallet.createRandom().address as Address;
+      await expect(
+        pushEncryptedVaultBackup({
+          walletAddress: addr,
+          ciphertext: "opaque==",
+          iv: "MTIzNDU2Nzg5MDEyMzQ1Ng==",
+          weightKg: 72.5
+        } as unknown as Parameters<typeof pushEncryptedVaultBackup>[0])
+      ).rejects.toThrow(DataSovereigntyViolationError);
+    });
+
+    it("upserts and queries public.encrypted_vault_backups cleanly in live Supabase mode", async () => {
+      const addr = "0x111122223333444455556666777788889999AaBb" as Address;
+      const normalized = addr.toLowerCase() as Address;
+      const updatedIso = "2026-11-26T16:00:00Z";
+
+      const upsertSingleMock = vi.fn().mockResolvedValue({
+        data: {
+          wallet_address: normalized,
+          ciphertext: "liveCiphertext==",
+          iv: "MTIzNDU2Nzg5MDEyMzQ1Ng==",
+          schema_version: 1,
+          updated_at: updatedIso
+        },
+        error: null
+      });
+      const upsertSelectMock = vi
+        .fn()
+        .mockReturnValue({ single: upsertSingleMock });
+      const upsertMock = vi.fn().mockReturnValue({ select: upsertSelectMock });
+
+      const maybeSingleMock = vi.fn().mockResolvedValue({
+        data: {
+          wallet_address: normalized,
+          ciphertext: "liveCiphertext==",
+          iv: "MTIzNDU2Nzg5MDEyMzQ1Ng==",
+          schema_version: 1,
+          updated_at: updatedIso
+        },
+        error: null
+      });
+      const eqMock = vi.fn().mockReturnValue({ maybeSingle: maybeSingleMock });
+      const querySelectMock = vi.fn().mockReturnValue({ eq: eqMock });
+
+      const fromMock = vi.fn().mockReturnValue({
+        upsert: upsertMock,
+        select: querySelectMock
+      });
+      setSupabaseClient({ from: fromMock } as unknown as SupabaseClient);
+
+      const pushed = await pushEncryptedVaultBackup({
+        walletAddress: addr,
+        ciphertext: "liveCiphertext==",
+        iv: "MTIzNDU2Nzg5MDEyMzQ1Ng==",
+        schemaVersion: 1
+      });
+      expect(pushed.mode).toBe("live");
+      expect(fromMock).toHaveBeenCalledWith("encrypted_vault_backups");
+      expect(upsertMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          wallet_address: normalized,
+          ciphertext: "liveCiphertext==",
+          iv: "MTIzNDU2Nzg5MDEyMzQ1Ng==",
+          schema_version: 1
+        }),
+        { onConflict: "wallet_address" }
+      );
+
+      const pulled = await pullEncryptedVaultBackup(addr);
+      expect(eqMock).toHaveBeenCalledWith("wallet_address", normalized);
+      expect(pulled).toEqual({
+        wallet_address: normalized,
+        ciphertext: "liveCiphertext==",
+        iv: "MTIzNDU2Nzg5MDEyMzQ1Ng==",
+        schema_version: 1,
+        updated_at: updatedIso
+      });
+
+      // Live Supabase returning null row does not fall back to local offline cache
+      maybeSingleMock.mockResolvedValueOnce({ data: null, error: null });
+      const missingRemote = await pullEncryptedVaultBackup(addr);
+      expect(missingRemote).toBeNull();
+    });
+  });
+
+  describe("Google embedded wallet PIN-protected backup (Zero-Knowledge)", () => {
+    it("round-trips encrypted wallet backup in local-fallback mode and normalizes identifiers", async () => {
+      const mixedAddress =
+        "0xAbCdEf1234567890aBcDeF1234567890AbCdEf12" as Address;
+      const mixedGoogleId = "  Google_User_Backup_01  ";
+
+      const pushResult = await pushGoogleEmbeddedWalletBackup({
+        googleUserId: mixedGoogleId,
+        walletAddress: mixedAddress,
+        encryptedPrivateKey: "ZW5jcnlwdGVkV2FsbGV0Q2lwaGVydGV4dA==",
+        iv: "MTIzNDU2Nzg5MDEyMzQ1Ng==",
+        schemaVersion: 1
+      });
+
+      expect(pushResult.mode).toBe("local-fallback");
+      expect(pushResult.record.google_user_id).toBe("google_user_backup_01");
+      expect(pushResult.record.wallet_address).toBe(mixedAddress.toLowerCase());
+      expect(pushResult.record.schema_version).toBe(1);
+
+      const pulled = await pullGoogleEmbeddedWalletBackup(
+        "GOOGLE_USER_BACKUP_01"
+      );
+      expect(pulled).not.toBeNull();
+      expect(pulled!.google_user_id).toBe("google_user_backup_01");
+      expect(pulled!.wallet_address).toBe(mixedAddress.toLowerCase());
+      expect(pulled!.encrypted_private_key).toBe(
+        "ZW5jcnlwdGVkV2FsbGV0Q2lwaGVydGV4dA=="
+      );
+
+      expect(
+        await pullGoogleEmbeddedWalletBackup("unregistered-google-user")
+      ).toBeNull();
+    });
+
+    it("rejects plaintext 0x 64-hex private keys and prohibited biometric keys before transmission", async () => {
+      const wallet = Wallet.createRandom();
+      const fromMock = vi.fn();
+      setSupabaseClient({ from: fromMock } as unknown as SupabaseClient);
+
+      await expect(
+        pushGoogleEmbeddedWalletBackup({
+          googleUserId: "google-user-plaintext-check",
+          walletAddress: wallet.address as Address,
+          encryptedPrivateKey: wallet.privateKey,
+          iv: "MTIzNDU2Nzg5MDEyMzQ1Ng==",
+          schemaVersion: 1
+        })
+      ).rejects.toThrow(/plaintext private keys/i);
+
+      await expect(
+        pushGoogleEmbeddedWalletBackup({
+          googleUserId: "google-user-bio-check",
+          walletAddress: wallet.address as Address,
+          encryptedPrivateKey: "ZW5jcnlwdGVkV2FsbGV0Q2lwaGVydGV4dA==",
+          iv: "MTIzNDU2Nzg5MDEyMzQ1Ng==",
+          weightKg: 70
+        } as unknown as Parameters<typeof pushGoogleEmbeddedWalletBackup>[0])
+      ).rejects.toThrow(DataSovereigntyViolationError);
+
+      expect(fromMock).not.toHaveBeenCalled();
+    });
+
+    it("upserts and queries public.google_embedded_vault_backups cleanly in live Supabase mode", async () => {
+      const addr = "0x111122223333444455556666777788889999AaBb" as Address;
+      const normalized = addr.toLowerCase() as Address;
+      const googleUserId = "Google_Live_User_99";
+      const normalizedGoogleId = "google_live_user_99";
+      const updatedIso = "2026-11-27T01:00:00Z";
+
+      const upsertSingleMock = vi.fn().mockResolvedValue({
+        data: {
+          google_user_id: normalizedGoogleId,
+          wallet_address: normalized,
+          encrypted_private_key: "liveEncryptedKey==",
+          iv: "MTIzNDU2Nzg5MDEyMzQ1Ng==",
+          schema_version: 1,
+          updated_at: updatedIso
+        },
+        error: null
+      });
+      const upsertSelectMock = vi
+        .fn()
+        .mockReturnValue({ single: upsertSingleMock });
+      const upsertMock = vi.fn().mockReturnValue({ select: upsertSelectMock });
+
+      const maybeSingleMock = vi.fn().mockResolvedValue({
+        data: {
+          google_user_id: normalizedGoogleId,
+          wallet_address: normalized,
+          encrypted_private_key: "liveEncryptedKey==",
+          iv: "MTIzNDU2Nzg5MDEyMzQ1Ng==",
+          schema_version: 1,
+          updated_at: updatedIso
+        },
+        error: null
+      });
+      const eqMock = vi.fn().mockReturnValue({ maybeSingle: maybeSingleMock });
+      const querySelectMock = vi.fn().mockReturnValue({ eq: eqMock });
+
+      const fromMock = vi.fn().mockReturnValue({
+        upsert: upsertMock,
+        select: querySelectMock
+      });
+      setSupabaseClient({ from: fromMock } as unknown as SupabaseClient);
+
+      const pushed = await pushGoogleEmbeddedWalletBackup({
+        googleUserId,
+        walletAddress: addr,
+        encryptedPrivateKey: "liveEncryptedKey==",
+        iv: "MTIzNDU2Nzg5MDEyMzQ1Ng==",
+        schemaVersion: 1
+      });
+      expect(pushed.mode).toBe("live");
+      expect(fromMock).toHaveBeenCalledWith("google_embedded_vault_backups");
+      expect(upsertMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          google_user_id: normalizedGoogleId,
+          wallet_address: normalized,
+          encrypted_private_key: "liveEncryptedKey==",
+          iv: "MTIzNDU2Nzg5MDEyMzQ1Ng==",
+          schema_version: 1
+        }),
+        { onConflict: "google_user_id" }
+      );
+
+      const pulled = await pullGoogleEmbeddedWalletBackup(googleUserId);
+      expect(eqMock).toHaveBeenCalledWith("google_user_id", normalizedGoogleId);
+      expect(pulled).toEqual({
+        google_user_id: normalizedGoogleId,
+        wallet_address: normalized,
+        encrypted_private_key: "liveEncryptedKey==",
+        iv: "MTIzNDU2Nzg5MDEyMzQ1Ng==",
+        schema_version: 1,
+        updated_at: updatedIso
+      });
+
+      // Live Supabase returning null row does not fall back to local offline cache
+      maybeSingleMock.mockResolvedValueOnce({ data: null, error: null });
+      const missingRemote = await pullGoogleEmbeddedWalletBackup(googleUserId);
+      expect(missingRemote).toBeNull();
+    });
+
+    it("normalizes mixed-case feed_id and sender_pseudonym on peer cheers and ships publishable-key compatible RLS migration 006 (SOC-02)", async () => {
+      const mixedCaseUuid = "550E8400-E29B-41D4-A716-446655440000";
+      const mixedCaseSender = "Athlete_6D84b0C7";
+      const singleMock = vi.fn().mockResolvedValue({
+        data: {
+          id: "cheer-uuid-99",
+          feed_id: mixedCaseUuid.toLowerCase(),
+          sender_pseudonym: mixedCaseSender.toLowerCase(),
+          created_at: "2026-11-27T05:00:00Z"
+        },
+        error: null
+      });
+      const selectMock = vi.fn().mockReturnValue({ single: singleMock });
+      const insertMock = vi.fn().mockReturnValue({ select: selectMock });
+      const fromMock = vi.fn().mockReturnValue({ insert: insertMock });
+      setSupabaseClient({ from: fromMock } as unknown as SupabaseClient);
+
+      const res = await sendPeerCheer(`  ${mixedCaseUuid}  `, mixedCaseSender);
+      expect(res).toEqual({ success: true, mode: "live" });
+      expect(insertMock).toHaveBeenCalledWith({
+        feed_id: mixedCaseUuid.toLowerCase(),
+        sender_pseudonym: mixedCaseSender.toLowerCase()
+      });
+
+      const migration006 = readFileSync(
+        resolvePath(__dirname, "../../../supabase/migrations/006_fix_peer_cheers_rls.sql"),
+        "utf8"
+      );
+      expect(migration006).toContain("TO anon, authenticated");
+      expect(migration006).toContain("ON public.peer_cheers");
+      expect(migration006).toContain("GRANT SELECT, INSERT ON TABLE public.peer_cheers TO anon, authenticated");
+      expect(migration006).not.toContain("auth.role() = 'anon'");
+    });
+
+    it("deletes own anonymized_feed post with normalized lowercase scoping, blocks deleting others, and ships migration 007 (SOC-01)", async () => {
+      // 1. Local-fallback mode: allows deleting own post and rejects other users' posts
+      const ownId = "550e8400-e29b-41d4-a716-446655440111";
+      const otherId = "550e8400-e29b-41d4-a716-446655440222";
+      seedLocalFeedStore(
+        [
+          {
+            id: ownId,
+            user_pseudonym: "athlete_abcdef",
+            proof_hash: VALID_BYTES32,
+            streak_count: 3,
+            created_at: "2026-11-27T06:00:00Z"
+          },
+          {
+            id: otherId,
+            user_pseudonym: "other_runner",
+            proof_hash: ("0x" + "cd".repeat(32)) as Bytes32,
+            streak_count: 5,
+            created_at: "2026-11-27T05:00:00Z"
+          }
+        ],
+        { [ownId]: 2, [otherId]: 4 }
+      );
+
+      const blockedOther = await deleteAnonymizedFeedPost(
+        otherId,
+        "athlete_abcdef"
+      );
+      expect(blockedOther.success).toBe(false);
+      expect(getLocalFallbackFeedItems()).toHaveLength(2);
+
+      const deletedOwnLocal = await deleteAnonymizedFeedPost(
+        ownId.toUpperCase(),
+        "  Athlete_ABCDEF "
+      );
+      expect(deletedOwnLocal).toEqual({
+        success: true,
+        mode: "local-fallback"
+      });
+      expect(getLocalFallbackFeedItems().map((item) => item.id)).toEqual([
+        otherId
+      ]);
+
+      // 2. Live Supabase mode: normalizes both id and user_pseudonym and scopes .delete().eq().eq().select("id")
+      const selectMock = vi
+        .fn()
+        .mockResolvedValueOnce({ data: [{ id: ownId }], error: null })
+        .mockResolvedValueOnce({ data: [], error: null })
+        .mockResolvedValueOnce({
+          data: null,
+          error: { message: "RLS delete denied" }
+        });
+      const eqPseudonymMock = vi.fn().mockReturnValue({ select: selectMock });
+      const eqIdMock = vi.fn().mockReturnValue({ eq: eqPseudonymMock });
+      const deleteMock = vi.fn().mockReturnValue({ eq: eqIdMock });
+      const fromMock = vi.fn().mockReturnValue({ delete: deleteMock });
+      setSupabaseClient({ from: fromMock } as unknown as SupabaseClient);
+
+      const liveDeleted = await deleteAnonymizedFeedPost(
+        `  ${ownId.toUpperCase()} `,
+        "  Athlete_ABCDEF  "
+      );
+      expect(liveDeleted).toEqual({ success: true, mode: "live" });
+      expect(fromMock).toHaveBeenCalledWith("anonymized_feed");
+      expect(eqIdMock).toHaveBeenCalledWith("id", ownId);
+      expect(eqPseudonymMock).toHaveBeenCalledWith(
+        "user_pseudonym",
+        "athlete_abcdef"
+      );
+
+      const liveNotOwned = await deleteAnonymizedFeedPost(
+        otherId,
+        "athlete_abcdef"
+      );
+      expect(liveNotOwned.success).toBe(false);
+      expect(liveNotOwned.mode).toBe("live");
+
+      const liveRlsError = await deleteAnonymizedFeedPost(
+        ownId,
+        "athlete_abcdef"
+      );
+      expect(liveRlsError).toEqual({
+        success: false,
+        mode: "live",
+        error: "RLS delete denied"
+      });
+
+      // 3. Migration 007 grants DELETE TO anon, authenticated with scoped RLS policy and ON DELETE CASCADE verification
+      const migration007 = readFileSync(
+        resolvePath(
+          __dirname,
+          "../../../supabase/migrations/007_allow_delete_own_feed_post.sql"
+        ),
+        "utf8"
+      );
+      expect(migration007).toContain(
+        "GRANT DELETE ON TABLE public.anonymized_feed TO anon, authenticated"
+      );
+      expect(migration007).toContain("FOR DELETE");
+      expect(migration007).toContain("TO anon, authenticated");
+      expect(migration007).toContain("ON DELETE CASCADE");
     });
   });
 });

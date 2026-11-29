@@ -1,7 +1,9 @@
 import {
   Address,
   AuthSessionMetadata,
-  DEFAULT_BASELINE_BIOMETRICS
+  DEFAULT_BASELINE_BIOMETRICS,
+  UserBiometricsSchema,
+  WeightLogEntry
 } from "@dehealth/shared";
 import { Wallet } from "ethers";
 import React from "react";
@@ -121,6 +123,10 @@ import {
   WalletConnectQrModal
 } from "../index";
 import { generate14DayPlan } from "../services/adaptivePlanEngine";
+import {
+  deriveE2eeVaultKey,
+  encryptVaultSnapshot
+} from "../services/cryptoService";
 import { makeDailyProofSignedKey } from "../storage/adaptiveStorage";
 import {
   ADAPTIVE_STORAGE_KEYS,
@@ -789,5 +795,108 @@ describe("resolveRenderSigner strict isolation and synchronous polyfills (R1, P1
       vi.doUnmock("../runtime/cryptoShim");
       vi.resetModules();
     }
+  });
+
+  it("pulls and converges newer remote E2EE backup on cold boot (hydrateVaultData) when an external WalletConnect session exists", async () => {
+    const keyStore = new InMemoryKeyStore();
+    const backend = new MemoryStorageBackend();
+    const storage = await initializeAdaptiveStorage(keyStore, backend);
+    const authStorage = await initializeAuthSessionStorage(keyStore, backend);
+
+    const extWallet = Wallet.createRandom();
+    const walletAddr = extWallet.address as Address;
+
+    const olderBio65 = UserBiometricsSchema.parse({
+      ...DEFAULT_BASELINE_BIOMETRICS,
+      age: 26,
+      weightKg: 65.0
+    });
+    const olderCycle65 = generate14DayPlan(olderBio65, 1_700_000_000_000);
+
+    storage.setWalletAddress(walletAddr);
+    await storage.saveUserBiometrics(olderBio65);
+    await storage.saveActivePlanCycle(olderCycle65);
+    await storage.replaceWeightLogs([
+      {
+        id: "w_65",
+        timestampMs: 1_700_000_010_000,
+        weightKg: 65.0,
+        note: "Older phone weight"
+      }
+    ]);
+    await storage.saveE2eeSyncUpdatedAtMs(1_700_000_020_000);
+
+    const session: AuthSessionMetadata = {
+      authMethod: "walletconnect",
+      accountId: `walletconnect:${walletAddr.toLowerCase()}`,
+      displayLabel: `WalletConnect (${walletAddr.slice(0, 6)}...${walletAddr.slice(-4)})`,
+      walletAddress: walletAddr,
+      signedInAtMs: 1_700_000_000_000
+    };
+    await authStorage.savePersistedAuthSession(session);
+
+    // Web pushed newer 70 kg encrypted snapshot
+    const newerBio70 = UserBiometricsSchema.parse({
+      ...DEFAULT_BASELINE_BIOMETRICS,
+      age: 26,
+      weightKg: 70.0
+    });
+    const newerCycle70 = generate14DayPlan(newerBio70, 1_700_000_500_000);
+    const newerLogs70: WeightLogEntry[] = [
+      {
+        id: "w_70",
+        timestampMs: 1_700_000_510_000,
+        weightKg: 70.0,
+        note: "Web updated weight"
+      }
+    ];
+    const keyHex = await deriveE2eeVaultKey({
+      walletAddress: walletAddr,
+      signer: extWallet
+    });
+    const bundle = encryptVaultSnapshot(
+      {
+        profile: newerBio70,
+        activeCycle: newerCycle70,
+        weightLogs: newerLogs70,
+        proofSignedMap: {},
+        updatedAtMs: Date.UTC(2026, 10, 26, 17, 25, 0)
+      },
+      keyHex,
+      walletAddr
+    );
+
+    const deps: VaultHydrationDeps = {
+      ...makeDeps(keyStore, backend),
+      setActiveWalletAddress: (addr) => storage.setWalletAddress(addr),
+      getE2eeSyncUpdatedAtMs: () => storage.getE2eeSyncUpdatedAtMs(),
+      saveE2eeSyncUpdatedAtMs: (ts) => storage.saveE2eeSyncUpdatedAtMs(ts),
+      saveUserBiometrics: (bio) => storage.saveUserBiometrics(bio),
+      saveActivePlanCycle: (cycle) => storage.saveActivePlanCycle(cycle),
+      replaceWeightLogs: (logs) => storage.replaceWeightLogs(logs),
+      saveDailyProofSignedMap: (map) => storage.saveDailyProofSignedMap(map),
+      markOnboardingCompletedForAccount: (id, ts) =>
+        storage.markOnboardingCompletedForAccount(id, ts),
+      getCachedE2eeVaultKey: (addr) => storage.getCachedE2eeVaultKey(addr),
+      saveCachedE2eeVaultKey: (addr, k) =>
+        storage.saveCachedE2eeVaultKey(addr, k),
+      restoreExternalSigner: async () => extWallet,
+      pullEncryptedVaultBackup: async () => ({
+        wallet_address: walletAddr.toLowerCase() as Address,
+        ciphertext: bundle.ciphertext,
+        iv: bundle.iv,
+        schema_version: bundle.schemaVersion,
+        updated_at: "2026-11-26T17:25:00.000Z"
+      })
+    };
+
+    const hydrated = await hydrateVaultData(deps);
+    expect(hydrated.restoreError).toBeNull();
+    expect(hydrated.storedBio?.weightKg).toBe(70.0);
+    expect(hydrated.storedLogs.map((l) => l.weightKg)).toEqual([70.0]);
+    expect((await storage.getUserBiometrics())?.weightKg).toBe(70.0);
+    expect(await storage.getE2eeSyncUpdatedAtMs()).toBe(
+      Date.UTC(2026, 10, 26, 17, 25, 0)
+    );
   });
 });

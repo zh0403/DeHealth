@@ -24,6 +24,7 @@ import {
   InsufficientGasError,
   isL2Configured,
   isLowGasEthBalance,
+  isPublicRateLimitedGatewayUrl,
   MIN_FALLBACK_GAS_BALANCE_WEI,
   resetL2Config,
   RpcRateLimitError,
@@ -1133,6 +1134,170 @@ describe("Milestone 3 R4: L2 Contract Service Unit Test Suite", () => {
 
       const liveEth = await fetchNativeEthBalance(testWallet.address as Address);
       expect(liveEth).toBe("0.0425");
+    });
+
+    it("claimStreakReward polls getTransactionReceipt across failover RPCs when tx.wait() times out and throws clear Error if unconfirmed", async () => {
+      setL2RetryDelayForTesting(async () => undefined);
+
+      const primaryUrl = "https://primary-timeout.rpc.example";
+      const fallbackUrl = "https://fallback-receipt.rpc.example";
+      process.env.EXPO_PUBLIC_ARBITRUM_SEPOLIA_RPC_URL = primaryUrl;
+      setL2FallbackRpcUrlsForTesting([fallbackUrl]);
+      setRewardGateAddress(TEST_GATE_ADDRESS);
+
+      const mockTxHash =
+        "0xabcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890";
+      const timeoutWaitMock = vi.fn().mockRejectedValue({
+        code: "TIMEOUT",
+        message: "request timed out"
+      });
+
+      const claimMock = vi.fn().mockResolvedValue({
+        hash: mockTxHash,
+        wait: timeoutWaitMock
+      }) as unknown as {
+        (...args: unknown[]): Promise<{ hash: string; wait: typeof timeoutWaitMock }>;
+        estimateGas: ReturnType<typeof vi.fn>;
+      };
+      claimMock.estimateGas = vi.fn().mockResolvedValue(90_000n);
+
+      const getReceiptSpy = vi.fn().mockImplementation(async () => ({
+        hash: mockTxHash,
+        status: 1
+      }));
+
+      setL2ProviderFactoryForTesting((rpcUrl) => ({
+        getBalance: vi.fn().mockResolvedValue(parseEther("0.05")),
+        getFeeData: vi.fn().mockResolvedValue({
+          maxFeePerGas: 100_000_000n,
+          gasPrice: 100_000_000n
+        }),
+        getTransactionReceipt:
+          rpcUrl === primaryUrl
+            ? vi.fn().mockRejectedValue({ status: 429, message: "Too Many Requests" })
+            : getReceiptSpy
+      }) as unknown as Provider);
+      setContractFactory(() => ({
+        claimStreakReward: claimMock
+      }));
+
+      const proof: WorkoutProof = {
+        user: testWallet.address as Address,
+        telemetryHash:
+          "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" as Bytes32,
+        streakCount: 8n,
+        nonce: 5n,
+        deadline: BigInt(Math.floor(Date.now() / 1000) + 3600)
+      };
+      const payload = await signWorkoutProof(testWallet, proof, TEST_GATE_ADDRESS);
+
+      const confirmed = await claimStreakReward(payload, testWallet);
+      expect(confirmed.mode).toBe("live");
+      expect(confirmed.txHash).toBe(mockTxHash);
+      expect(getReceiptSpy).toHaveBeenCalledWith(mockTxHash);
+
+      // When failover receipt polling also finds nothing after timeout, rejects with actionable Error
+      setL2ProviderFactoryForTesting(() => ({
+        getBalance: vi.fn().mockResolvedValue(parseEther("0.05")),
+        getFeeData: vi.fn().mockResolvedValue({
+          maxFeePerGas: 100_000_000n,
+          gasPrice: 100_000_000n
+        }),
+        getTransactionReceipt: vi.fn().mockResolvedValue(null)
+      }) as unknown as Provider);
+
+      await expect(claimStreakReward(payload, testWallet)).rejects.toThrow(
+        /confirmation timed out before receipt was found/i
+      );
+    });
+
+    it("prioritizes official Arbitrum Sepolia RPC first and demotes unauthenticated Tenderly public gateway to last fallback", () => {
+      expect(DEFAULT_ARBITRUM_SEPOLIA_FALLBACK_RPC_URLS).toEqual([
+        "https://sepolia-rollup.arbitrum.io/rpc",
+        "https://arbitrum-sepolia-rpc.publicnode.com",
+        "https://arbitrum-sepolia.drpc.org"
+      ]);
+
+      expect(
+        isPublicRateLimitedGatewayUrl("https://arbitrum-sepolia.gateway.tenderly.co/")
+      ).toBe(true);
+      expect(
+        isPublicRateLimitedGatewayUrl("https://arbitrum-sepolia.gateway.tenderly.co")
+      ).toBe(true);
+      expect(
+        isPublicRateLimitedGatewayUrl(
+          "https://arbitrum-sepolia.gateway.tenderly.co/dedicated-key-123"
+        )
+      ).toBe(false);
+
+      process.env.EXPO_PUBLIC_ARBITRUM_SEPOLIA_RPC_URL =
+        "https://arbitrum-sepolia.gateway.tenderly.co/";
+      const ordered = getL2RpcUrls();
+      expect(ordered.slice(0, 3)).toEqual([
+        "https://sepolia-rollup.arbitrum.io/rpc",
+        "https://arbitrum-sepolia-rpc.publicnode.com",
+        "https://arbitrum-sepolia.drpc.org"
+      ]);
+      expect(ordered[ordered.length - 1]).toBe(
+        "https://arbitrum-sepolia.gateway.tenderly.co/"
+      );
+    });
+
+    it("coalesces concurrent identical RPC reads to prevent 429 bursts and reuses cached JsonRpcProvider instances", async () => {
+      process.env.EXPO_PUBLIC_ARBITRUM_SEPOLIA_RPC_URL =
+        "https://sepolia-rollup.arbitrum.io/rpc";
+      const p1 = getL2Provider();
+      const p2 = getL2Provider();
+      expect(p1).not.toBeNull();
+      expect(p1).toBe(p2);
+
+      resetL2Config();
+      const mockGetBalance = vi.fn().mockImplementation(
+        () =>
+          new Promise<bigint>((resolve) => {
+            setTimeout(() => resolve(parseEther("0.025")), 10);
+          })
+      );
+      setL2Provider({ getBalance: mockGetBalance } as unknown as Provider);
+      setRewardGateAddress(TEST_GATE_ADDRESS);
+      setTokenAddress(TEST_TOKEN_ADDRESS);
+
+      const noncesSpy = vi.fn().mockImplementation(
+        () =>
+          new Promise<bigint>((resolve) => {
+            setTimeout(() => resolve(9n), 10);
+          })
+      );
+      const balanceOfSpy = vi.fn().mockImplementation(
+        () =>
+          new Promise<bigint>((resolve) => {
+            setTimeout(() => resolve(parseEther("30")), 10);
+          })
+      );
+      setContractFactory(() => ({
+        nonces: noncesSpy,
+        balanceOf: balanceOfSpy
+      }));
+
+      const addr = testWallet.address as Address;
+      const [n1, n2, t1, t2, e1, e2] = await Promise.all([
+        fetchOnChainNonce(addr, 0n),
+        fetchOnChainNonce(addr, 0n),
+        fetchTokenBalance(addr, "0.0"),
+        fetchTokenBalance(addr, "0.0"),
+        fetchNativeEthBalance(addr),
+        fetchNativeEthBalance(addr)
+      ]);
+
+      expect(n1).toBe(9n);
+      expect(n2).toBe(9n);
+      expect(t1).toBe("30.0");
+      expect(t2).toBe("30.0");
+      expect(e1).toBe("0.0250");
+      expect(e2).toBe("0.0250");
+      expect(noncesSpy).toHaveBeenCalledTimes(1);
+      expect(balanceOfSpy).toHaveBeenCalledTimes(1);
+      expect(mockGetBalance).toHaveBeenCalledTimes(1);
     });
   });
 });

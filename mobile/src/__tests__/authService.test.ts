@@ -23,11 +23,17 @@ import {
   AuthError,
   AuthSessionStorage,
   BOUND_WALLET_ADDRESS_METADATA_KEY,
+  buildWalletConnectSessionRedirectUrl,
+  cancelActiveExternalWalletRpc,
   cancelActiveWalletConnectPairing,
   clearPersistedAuthSession,
   completeOAuthRedirectCallback,
   createEip1193Signer,
+  DEFAULT_WALLET_RPC_APPROVAL_TIMEOUT_MS,
+  DEFAULT_WALLET_RPC_FOREGROUND_DELAY_MS,
+  DEFAULT_WALLET_RPC_POST_PUBLISH_FLUSH_MS,
   Eip1193Provider,
+  ExternalWalletRpcStatusEvent,
   formatShortAddress,
   getAuthSessionStorage,
   getGoogleBoundWalletAddress,
@@ -36,6 +42,9 @@ import {
   handleIncomingOAuthRedirectUrl,
   hasPendingGoogleOAuthAttempt,
   initializeAuthSessionStorage,
+  isExternalEip1193Signer,
+  normalizeWalletRedirectUri,
+  openConnectedExternalWalletApp,
   purgeAuthSessionStorageKey,
   resetAuthSessionStorage,
   resetDeepLinkOpenerForTesting,
@@ -44,12 +53,15 @@ import {
   resetPlatformOsForTesting,
   resetUniversalProviderFactoryForTesting,
   resetUniversalProviderModuleLoaderForTesting,
+  resetWalletForegroundDelayMsForTesting,
+  resetWalletRpcTimeoutMsForTesting,
   syncGoogleBoundWalletAddress,
   resetWalletConnectAdapterForTesting,
   resolveGoogleOAuthRedirectUri,
   restoreExternalWalletSignerOnBoot,
   savePersistedAuthSession,
   setAuthSessionStorage,
+  setCanOpenUrlForTesting,
   setDeepLinkOpenerForTesting,
   setMetaMaskAdapterForTesting,
   setOAuthBrowserAdapterForTesting,
@@ -57,6 +69,10 @@ import {
   setPlatformOsForTesting,
   setUniversalProviderFactoryForTesting,
   setUniversalProviderModuleLoaderForTesting,
+  setWalletForegroundDelayMsForTesting,
+  setWalletRpcTimeoutMsForTesting,
+  subscribeExternalWalletRpcStatus,
+  wrapUniversalProviderAsEip1193,
   setWalletConnectAdapterForTesting,
   signInWithGoogle,
   signInWithMetaMask,
@@ -1289,19 +1305,21 @@ describe("Auth Service, 3-Way Sign-In, EIP-1193 Signer & Encrypted Session Stora
             from: senderAddr,
             to: targetAddr,
             data: "0x1234",
-            value: "0x03e8",
-            gas: "0x014c08",
-            gasPrice: "0x05f5e100",
-            nonce: "0x04",
-            chainId: "0x066eee"
+            value: "0x3e8",
+            gas: "0x14c08",
+            gasPrice: "0x5f5e100",
+            nonce: "0x4",
+            chainId: "0x66eee"
           }
         ]
       });
 
-      // Attached provider delegates .wait() to provider.waitForTransaction
+      // Attached provider delegates .wait() to provider.waitForTransaction with bounded 45s default timeout
       const waitForTransaction = vi.fn().mockResolvedValue(fakeReceipt);
+      const getTransactionReceipt = vi.fn().mockResolvedValue(fakeReceipt);
       const connected = baseSigner.connect({
-        waitForTransaction
+        waitForTransaction,
+        getTransactionReceipt
       } as unknown as JsonRpcProvider);
       const liveTx = await connected.sendTransaction({
         to: targetAddr,
@@ -1312,7 +1330,13 @@ describe("Auth Service, 3-Way Sign-In, EIP-1193 Signer & Encrypted Session Stora
       expect(waitForTransaction).toHaveBeenCalledWith(
         expectedTxHash,
         1,
-        undefined
+        45_000
+      );
+      expect(await liveTx.wait(2, 12_000)).toEqual(fakeReceipt);
+      expect(waitForTransaction).toHaveBeenCalledWith(
+        expectedTxHash,
+        2,
+        12_000
       );
 
       // Invalid txHash or rejection wraps cleanly in AuthError
@@ -1857,6 +1881,361 @@ describe("Auth Service, 3-Way Sign-In, EIP-1193 Signer & Encrypted Session Stora
         /UniversalProvider\.init is unavailable/
       );
     });
+
+    it("unwraps nested Metro/Hermes CJS envelopes (default.UniversalProvider, default.default, and static class init)", async () => {
+      const backend = new MemoryBackend();
+      const storage = new AuthSessionStorage(testSecret, backend);
+      process.env.EXPO_PUBLIC_WALLETCONNECT_PROJECT_ID = "wc-cjs-test-id";
+
+      const remoteWallet = Wallet.createRandom();
+      const createProv = (): UniversalProviderLike => ({
+        session: {
+          namespaces: {
+            eip155: { accounts: [`eip155:421614:${remoteWallet.address}`] }
+          }
+        },
+        on: vi.fn(),
+        connect: vi.fn().mockResolvedValue(undefined),
+        request: vi.fn()
+      });
+      setDeepLinkOpenerForTesting(async () => undefined);
+
+      // 1. Metro CJS interop: { default: { UniversalProvider: { init } } }
+      resetUniversalProviderFactoryForTesting();
+      const nestedInitSpy = vi.fn().mockResolvedValue(createProv());
+      setUniversalProviderModuleLoaderForTesting(async () => ({
+        default: {
+          UniversalProvider: {
+            init: nestedInitSpy
+          }
+        }
+      }));
+      const nestedRes = await signInWithWalletConnect({
+        storage,
+        nowMs: 91_000
+      });
+      expect(nestedRes.walletAddress).toBe(remoteWallet.address);
+      expect(nestedInitSpy).toHaveBeenCalledTimes(1);
+
+      // 2. Double default wrapping: { default: { default: { init } } }
+      resetUniversalProviderFactoryForTesting();
+      const doubleDefaultSpy = vi.fn().mockResolvedValue(createProv());
+      setUniversalProviderModuleLoaderForTesting(async () => ({
+        default: {
+          default: {
+            init: doubleDefaultSpy
+          }
+        }
+      }));
+      const doubleRes = await signInWithWalletConnect({
+        storage,
+        nowMs: 92_000
+      });
+      expect(doubleRes.walletAddress).toBe(remoteWallet.address);
+      expect(doubleDefaultSpy).toHaveBeenCalledTimes(1);
+
+      // 3. Class constructor (typeof === "function") with static init() binding `this`
+      resetUniversalProviderFactoryForTesting();
+      let observedThis: unknown = null;
+      class MockUniversalProviderClass {
+        static async init(): Promise<UniversalProviderLike> {
+          observedThis = this;
+          return createProv();
+        }
+      }
+      setUniversalProviderModuleLoaderForTesting(async () => ({
+        default: MockUniversalProviderClass
+      }));
+      const classRes = await signInWithWalletConnect({
+        storage,
+        nowMs: 93_000
+      });
+      expect(classRes.walletAddress).toBe(remoteWallet.address);
+      expect(observedThis).toBe(MockUniversalProviderClass);
+    });
+
+    it("provides Hermes-safe es-toolkit words shim without Unicode property escapes and intercepts words.(m)js via metro.config.js", async () => {
+      const shim = await import("../runtime/esToolkitWordsShim");
+      expect(shim.CASE_SPLIT_PATTERN.source).not.toMatch(/\\p\{/);
+      expect(shim.words("walletConnectProviderV2")).toEqual([
+        "wallet",
+        "Connect",
+        "Provider",
+        "V",
+        "2"
+      ]);
+      expect(shim.words("fred, barney, & pebbles")).toEqual([
+        "fred",
+        "barney",
+        "pebbles"
+      ]);
+      expect(shim.words("")).toEqual([]);
+      expect(shim.words(null)).toEqual([]);
+
+      const path = await import("path");
+      const fs = await import("fs");
+      const metroConfig = require(
+        path.resolve(__dirname, "../../metro.config.js")
+      ) as {
+        readonly resolver: {
+          readonly nodeModulesPaths: readonly string[];
+          readonly resolverMainFields?: readonly string[];
+          readonly sourceExts: readonly string[];
+          readonly assetExts?: readonly string[];
+          readonly unstable_enablePackageExports: boolean;
+          readonly resolveRequest: (
+            context: Record<string, unknown>,
+            moduleName: string,
+            platform: string | null
+          ) => { readonly type: string; readonly filePath: string };
+        };
+      };
+
+      expect(metroConfig.resolver.unstable_enablePackageExports).toBe(false);
+
+      const metroResolver = require("metro-resolver") as {
+        readonly resolve: (
+          context: Record<string, unknown>,
+          moduleName: string,
+          platform: string | null
+        ) => { readonly type: string; readonly filePath: string };
+      };
+
+      const makeMetroContext = (originModulePath: string): Record<string, unknown> => ({
+        originModulePath,
+        nodeModulesPaths: metroConfig.resolver.nodeModulesPaths,
+        mainFields: metroConfig.resolver.resolverMainFields ?? [
+          "react-native",
+          "browser",
+          "main"
+        ],
+        sourceExts: metroConfig.resolver.sourceExts,
+        assetExts: new Set(metroConfig.resolver.assetExts ?? []),
+        preferNativePlatform: true,
+        allowHaste: false,
+        disableHierarchicalLookup: false,
+        customResolverOptions: {},
+        extraNodeModules: {},
+        unstable_enablePackageExports:
+          metroConfig.resolver.unstable_enablePackageExports,
+        unstable_conditionNames: ["require", "import"],
+        unstable_conditionsByPlatform: {},
+        unstable_logWarning: () => undefined,
+        doesFileExist: (p: string) =>
+          fs.existsSync(p) && fs.statSync(p).isFile(),
+        redirectModulePath: (p: string) => p,
+        resolveHasteModule: () => undefined,
+        resolveHastePackage: () => undefined,
+        getPackage: (p: string) =>
+          fs.existsSync(p)
+            ? (JSON.parse(fs.readFileSync(p, "utf8")) as unknown)
+            : null,
+        resolveRequest: metroConfig.resolver.resolveRequest
+      });
+
+      const mobileOrigin = path.resolve(__dirname, "../services/authService.ts");
+      const repoRoot = path.resolve(__dirname, "../../..");
+
+      const upRes = metroResolver.resolve(
+        makeMetroContext(mobileOrigin),
+        "@walletconnect/universal-provider",
+        "android"
+      );
+      expect(upRes.filePath.replace(/\\/g, "/")).toMatch(
+        /@walletconnect\/universal-provider\/dist\/index\.cjs$/
+      );
+
+      const coreRes = metroResolver.resolve(
+        makeMetroContext(mobileOrigin),
+        "@walletconnect/core",
+        "android"
+      );
+      expect(coreRes.filePath.replace(/\\/g, "/")).toMatch(
+        /@walletconnect\/core\/dist\/index\.cjs$/
+      );
+
+      const hbRes = metroResolver.resolve(
+        makeMetroContext(coreRes.filePath),
+        "@walletconnect/heartbeat",
+        "android"
+      );
+      expect(hbRes.filePath.replace(/\\/g, "/")).toMatch(
+        /@walletconnect\/heartbeat\/dist\/index\.cjs\.js$/
+      );
+
+      const timeRes = metroResolver.resolve(
+        makeMetroContext(hbRes.filePath),
+        "@walletconnect/time",
+        "android"
+      );
+      expect(timeRes.filePath.replace(/\\/g, "/")).toMatch(
+        /@walletconnect\/time\/dist\/cjs\/index\.js$/
+      );
+
+      const tslibFromTime = metroResolver.resolve(
+        makeMetroContext(timeRes.filePath),
+        "tslib",
+        "android"
+      );
+      expect(tslibFromTime.filePath.replace(/\\/g, "/")).toMatch(
+        /tslib\/tslib\.js$/
+      );
+
+      const tslibModulesRedirect = metroResolver.resolve(
+        makeMetroContext(mobileOrigin),
+        "tslib/modules/index.js",
+        "android"
+      );
+      expect(tslibModulesRedirect.filePath.replace(/\\/g, "/")).toMatch(
+        /tslib\/tslib\.js$/
+      );
+
+      const wordsRes = metroResolver.resolve(
+        makeMetroContext(
+          path.resolve(repoRoot, "node_modules/es-toolkit/dist/compat/index.mjs")
+        ),
+        "./string/words.mjs",
+        "android"
+      );
+      expect(wordsRes.filePath.replace(/\\/g, "/")).toMatch(
+        /mobile\/src\/runtime\/esToolkitWordsShim\.ts$/
+      );
+
+      const rnDirect = metroResolver.resolve(
+        makeMetroContext(mobileOrigin),
+        "react-native",
+        "android"
+      );
+      expect(rnDirect.filePath.replace(/\\/g, "/")).toMatch(
+        /node_modules\/react-native\/index\.js$/
+      );
+
+      const rnRelSplit = metroResolver.resolve(
+        makeMetroContext(mobileOrigin),
+        "./node_modules/react-native/index",
+        "android"
+      );
+      expect(rnRelSplit.filePath.replace(/\\/g, "/")).toMatch(
+        /node_modules\/react-native\/index\.js$/
+      );
+
+      const upRelSplit = metroResolver.resolve(
+        makeMetroContext(mobileOrigin),
+        "./node_modules/@walletconnect/universal-provider/dist/index",
+        "android"
+      );
+      expect(upRelSplit.filePath.replace(/\\/g, "/")).toMatch(
+        /node_modules\/@walletconnect\/universal-provider\/dist\/index\.(?:cjs|js)$/
+      );
+    });
+
+    it("auto-detects mobile wc: wallets, falls back to QR callback when no wallet app is installed, and completes multi-chain Bitget Wallet sessions", async () => {
+      const backend = new MemoryBackend();
+      const storage = new AuthSessionStorage(testSecret, backend);
+      process.env.EXPO_PUBLIC_WALLETCONNECT_PROJECT_ID = "wc-bitget-test-id";
+
+      // 1. Mobile with NO wallet installed (canOpenURL('wc:') === false) -> opens QR modal via onDisplayUri cleanly
+      const remoteBitget = Wallet.createRandom();
+      const listeners = new Map<string, (payload: string) => void>();
+      const requestMock = vi.fn().mockResolvedValue(null);
+      const mockProv: UniversalProviderLike = {
+        session: {
+          namespaces: {
+            // Wallet approved Ethereum Mainnet only (eip155:1) rather than Arbitrum Sepolia
+            eip155: { accounts: [`eip155:1:${remoteBitget.address}`] }
+          }
+        },
+        on: (ev, cb) => {
+          listeners.set(ev, cb);
+        },
+        connect: vi.fn().mockImplementation(async (params) => {
+          expect(params.optionalNamespaces.eip155.chains).toEqual([
+            "eip155:421614",
+            "eip155:1"
+          ]);
+          expect(params.optionalNamespaces.eip155.methods).toEqual(
+            expect.arrayContaining([
+              "wallet_switchEthereumChain",
+              "wallet_addEthereumChain"
+            ])
+          );
+          listeners.get("display_uri")?.("wc:bitget123@2?relay-protocol=irn&symKey=k");
+          return mockProv.session;
+        }),
+        request: requestMock,
+        abortPairingAttempt: vi.fn()
+      };
+
+      resetUniversalProviderFactoryForTesting();
+      setUniversalProviderFactoryForTesting(async () => mockProv);
+      setCanOpenUrlForTesting(async () => false);
+      const openUrlSpy = vi.fn();
+      setDeepLinkOpenerForTesting(openUrlSpy);
+      const qrUriSpy = vi.fn();
+
+      const qrFallbackRes = await signInWithWalletConnect({
+        storage,
+        platformOs: "android",
+        onDisplayUri: qrUriSpy,
+        nowMs: 120_000
+      });
+
+      expect(qrFallbackRes.walletAddress).toBe(remoteBitget.address);
+      expect(openUrlSpy).not.toHaveBeenCalled();
+      expect(qrUriSpy).toHaveBeenCalledWith(
+        "wc:bitget123@2?relay-protocol=irn&symKey=k"
+      );
+      expect(requestMock).toHaveBeenCalledWith({
+        method: "wallet_switchEthereumChain",
+        params: [{ chainId: "0x66eee" }]
+      });
+
+      // 2. Mobile WITH wallet installed (canOpenURL('wc:') === true) launches deep link & falls back to QR if openURL throws
+      resetUniversalProviderFactoryForTesting();
+      setUniversalProviderFactoryForTesting(async () => mockProv);
+      setCanOpenUrlForTesting(async (u) => u === "wc:");
+      openUrlSpy.mockReset();
+      openUrlSpy.mockRejectedValueOnce(new Error("Activity not found"));
+      qrUriSpy.mockReset();
+
+      const openUrlFallbackRes = await signInWithWalletConnect({
+        storage,
+        platformOs: "android",
+        onDisplayUri: qrUriSpy,
+        nowMs: 121_000
+      });
+      expect(openUrlFallbackRes.walletAddress).toBe(remoteBitget.address);
+      expect(openUrlSpy).toHaveBeenCalledWith(
+        "wc:bitget123@2?relay-protocol=irn&symKey=k"
+      );
+      expect(qrUriSpy).toHaveBeenCalledWith(
+        "wc:bitget123@2?relay-protocol=irn&symKey=k"
+      );
+
+      // 3. Pairing timeout surfaces clear AuthError and calls abortPairingAttempt
+      const stalledProv: UniversalProviderLike = {
+        on: (ev, cb) => {
+          listeners.set(ev, cb);
+        },
+        connect: vi.fn().mockImplementation(
+          () => new Promise<never>(() => undefined)
+        ),
+        request: vi.fn(),
+        abortPairingAttempt: vi.fn()
+      };
+      resetUniversalProviderFactoryForTesting();
+      setUniversalProviderFactoryForTesting(async () => stalledProv);
+
+      await expect(
+        signInWithWalletConnect({
+          storage,
+          platformOs: "android",
+          pairingTimeoutMs: 25,
+          onDisplayUri: vi.fn()
+        })
+      ).rejects.toThrow(/pairing timed out or was rejected/i);
+      expect(stalledProv.abortPairingAttempt).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe("signOutSession data preservation & WalletConnect disconnect", () => {
@@ -2250,6 +2629,785 @@ describe("Auth Service, 3-Way Sign-In, EIP-1193 Signer & Encrypted Session Stora
           [BOUND_WALLET_ADDRESS_METADATA_KEY]: resB.walletAddress
         }
       });
+    });
+  });
+
+  describe("Auto-foreground connected mobile wallet on WalletConnect RPC requests", () => {
+    it("waits the relay-flush delay before foregrounding, resolves explicit schemes without wc: fallback, cancels fast-settling timers, and skips on web", async () => {
+      expect(normalizeWalletRedirectUri("bitget")).toBe("bitget://");
+      expect(normalizeWalletRedirectUri("metamask:")).toBe("metamask://");
+      expect(normalizeWalletRedirectUri("bitget://wc")).toBe("bitget://wc");
+      expect(normalizeWalletRedirectUri("   ")).toBeNull();
+      expect(normalizeWalletRedirectUri(undefined)).toBeNull();
+
+      const wallet = Wallet.createRandom();
+      const addr = wallet.address as Address;
+
+      const openedUrls: string[] = [];
+      setCanOpenUrlForTesting(
+        async (url) =>
+          url === "bitget://" || url === "metamask://" || url === "wc:"
+      );
+      setDeepLinkOpenerForTesting(async (url) => {
+        openedUrls.push(url);
+      });
+
+      vi.useFakeTimers();
+      try {
+        setPlatformOsForTesting("android");
+
+        // 1. Pending interactive RPCs wait DEFAULT_WALLET_RPC_FOREGROUND_DELAY_MS before foregrounding
+        for (const interactiveCall of [
+          { method: "personal_sign", params: ["0xdeadbeef", addr] },
+          { method: "eth_signTypedData_v4", params: [addr, "{}"] },
+          { method: "eth_sendTransaction", params: [{ to: addr }] }
+        ] as const) {
+          openedUrls.length = 0;
+          let resolveRpc!: (value: string) => void;
+          const pendingProvider: UniversalProviderLike = {
+            session: {
+              peer: {
+                metadata: {
+                  name: "Bitget Wallet",
+                  redirect: { native: "bitget" }
+                }
+              },
+              namespaces: { eip155: { accounts: [`eip155:421614:${addr}`] } }
+            },
+            on: vi.fn(),
+            connect: vi.fn().mockResolvedValue(undefined),
+            request: vi.fn(
+              () =>
+                new Promise<string>((resolve) => {
+                  resolveRpc = resolve;
+                })
+            )
+          };
+
+          const wrappedPending = wrapUniversalProviderAsEip1193(pendingProvider);
+          const rpcTask = wrappedPending.request({
+            method: interactiveCall.method,
+            params: interactiveCall.params
+          });
+
+          // Tick 0: must NOT foreground synchronously before JSON-RPC frame flushes
+          expect(openedUrls).toEqual([]);
+          await vi.advanceTimersByTimeAsync(
+            DEFAULT_WALLET_RPC_FOREGROUND_DELAY_MS - 1
+          );
+          expect(openedUrls).toEqual([]);
+
+          // Crossing the relay-flush delay triggers foregrounding
+          await vi.advanceTimersByTimeAsync(1);
+          expect(openedUrls).toEqual(["bitget://"]);
+
+          // Chain-scoped signing & transaction RPCs explicitly pass eip155:421614
+          if (
+            interactiveCall.method === "eth_signTypedData_v4" ||
+            interactiveCall.method === "eth_sendTransaction"
+          ) {
+            expect(pendingProvider.request).toHaveBeenCalledWith(
+              {
+                method: interactiveCall.method,
+                params: [...interactiveCall.params]
+              },
+              "eip155:421614"
+            );
+          }
+
+          resolveRpc("0x" + "11".repeat(65));
+          await expect(rpcTask).resolves.toBe("0x" + "11".repeat(65));
+        }
+
+        // 2. Non-interactive read RPC does NOT foreground even if pending across delay
+        openedUrls.length = 0;
+        let resolveChainId!: (value: string) => void;
+        const wrappedRead = wrapUniversalProviderAsEip1193({
+          session: {
+            peer: {
+              metadata: {
+                name: "Bitget Wallet",
+                redirect: { native: "bitget" }
+              }
+            },
+            namespaces: { eip155: { accounts: [`eip155:421614:${addr}`] } }
+          },
+          on: vi.fn(),
+          connect: vi.fn().mockResolvedValue(undefined),
+          request: vi.fn(
+            () =>
+              new Promise<string>((resolve) => {
+                resolveChainId = resolve;
+              })
+          )
+        });
+        const chainTask = wrappedRead.request({ method: "eth_chainId" });
+        await vi.advanceTimersByTimeAsync(
+          DEFAULT_WALLET_RPC_FOREGROUND_DELAY_MS + 50
+        );
+        expect(openedUrls).toEqual([]);
+        resolveChainId("0x66eee");
+        await expect(chainTask).resolves.toBe("0x66eee");
+
+        // 3. Fast-settling RPC calls cancel pending foreground timer cleanly without leaking timers
+        openedUrls.length = 0;
+        const fastProvider = wrapUniversalProviderAsEip1193({
+          session: {
+            peer: {
+              metadata: {
+                name: "Bitget Wallet",
+                redirect: { native: "bitget" }
+              }
+            },
+            namespaces: { eip155: { accounts: [`eip155:421614:${addr}`] } }
+          },
+          on: vi.fn(),
+          connect: vi.fn().mockResolvedValue(undefined),
+          request: vi.fn().mockResolvedValue("0x" + "22".repeat(65))
+        });
+        await expect(
+          fastProvider.request({
+            method: "personal_sign",
+            params: ["0xbeef", addr]
+          })
+        ).resolves.toBe("0x" + "22".repeat(65));
+        await vi.advanceTimersByTimeAsync(
+          DEFAULT_WALLET_RPC_FOREGROUND_DELAY_MS * 2
+        );
+        expect(openedUrls).toEqual([]);
+        expect(vi.getTimerCount()).toBe(0);
+
+        // 4. openConnectedExternalWalletApp resolves explicit redirect / peer-name schemes and NEVER falls back to "wc:"
+        openedUrls.length = 0;
+        const metamaskByNameProvider: UniversalProviderLike = {
+          session: {
+            peer: { metadata: { name: "MetaMask Mobile" } },
+            namespaces: { eip155: { accounts: [`eip155:421614:${addr}`] } }
+          },
+          on: vi.fn(),
+          connect: vi.fn().mockResolvedValue(undefined),
+          request: vi.fn()
+        };
+        expect(
+          await openConnectedExternalWalletApp(metamaskByNameProvider, "android")
+        ).toBe(true);
+        expect(openedUrls).toEqual(["metamask://"]);
+
+        openedUrls.length = 0;
+        const unknownNoRedirectProvider: UniversalProviderLike = {
+          session: {
+            peer: {
+              metadata: {
+                name: "Unknown Custom Wallet",
+                redirect: { native: "wc:" }
+              }
+            },
+            namespaces: { eip155: { accounts: [`eip155:421614:${addr}`] } }
+          },
+          on: vi.fn(),
+          connect: vi.fn().mockResolvedValue(undefined),
+          request: vi.fn()
+        };
+        expect(
+          await openConnectedExternalWalletApp(
+            unknownNoRedirectProvider,
+            "android"
+          )
+        ).toBe(false);
+        expect(openedUrls).toEqual([]);
+
+        // 5. Deep-link failure must NEVER abort the active WalletConnect RPC call
+        setDeepLinkOpenerForTesting(async () => {
+          throw new Error("Deep link blocked by OS");
+        });
+        let resolveBlockedRpc!: (value: string) => void;
+        const failingLinkProvider = wrapUniversalProviderAsEip1193({
+          session: {
+            peer: {
+              metadata: {
+                name: "Bitget Wallet",
+                redirect: { native: "bitget" }
+              }
+            },
+            namespaces: { eip155: { accounts: [`eip155:421614:${addr}`] } }
+          },
+          on: vi.fn(),
+          connect: vi.fn().mockResolvedValue(undefined),
+          request: vi.fn(
+            () =>
+              new Promise<string>((resolve) => {
+                resolveBlockedRpc = resolve;
+              })
+          )
+        });
+        const blockedRpcTask = failingLinkProvider.request({
+          method: "personal_sign",
+          params: ["0xabcd", addr]
+        });
+        await vi.advanceTimersByTimeAsync(
+          DEFAULT_WALLET_RPC_FOREGROUND_DELAY_MS + 10
+        );
+        resolveBlockedRpc("0x" + "11".repeat(65));
+        await expect(blockedRpcTask).resolves.toBe("0x" + "11".repeat(65));
+
+        // 6. On Web browser: skips Linking.openURL cleanly
+        openedUrls.length = 0;
+        setDeepLinkOpenerForTesting(async (url) => {
+          openedUrls.push(url);
+        });
+        setPlatformOsForTesting("web");
+        let resolveWebRpc!: (value: string) => void;
+        const webProvider = wrapUniversalProviderAsEip1193({
+          session: {
+            peer: {
+              metadata: {
+                name: "Bitget Wallet",
+                redirect: { native: "bitget" }
+              }
+            },
+            namespaces: { eip155: { accounts: [`eip155:421614:${addr}`] } }
+          },
+          on: vi.fn(),
+          connect: vi.fn().mockResolvedValue(undefined),
+          request: vi.fn(
+            () =>
+              new Promise<string>((resolve) => {
+                resolveWebRpc = resolve;
+              })
+          )
+        });
+        const webTask = webProvider.request({
+          method: "personal_sign",
+          params: ["0x1234", addr]
+        });
+        expect(
+          await openConnectedExternalWalletApp(
+            {
+              session: {
+                peer: {
+                  metadata: {
+                    name: "Bitget Wallet",
+                    redirect: { native: "bitget" }
+                  }
+                },
+                namespaces: { eip155: { accounts: [`eip155:421614:${addr}`] } }
+              },
+              on: vi.fn(),
+              connect: vi.fn().mockResolvedValue(undefined),
+              request: vi.fn()
+            },
+            "web"
+          )
+        ).toBe(false);
+        await vi.advanceTimersByTimeAsync(
+          DEFAULT_WALLET_RPC_FOREGROUND_DELAY_MS + 10
+        );
+        expect(openedUrls).toEqual([]);
+        resolveWebRpc("0x" + "33".repeat(65));
+        await expect(webTask).resolves.toBe("0x" + "33".repeat(65));
+      } finally {
+        resetWalletForegroundDelayMsForTesting();
+        vi.useRealTimers();
+      }
+    });
+
+    it("normalizes EIP-712 payload domain.chainId to integer, supports eth_signTypedData fallback, verifies WC relay liveness, and enforces bounded timeouts & cancel (CHK-05)", async () => {
+      const backingWallet = Wallet.createRandom();
+      const addr = backingWallet.address as Address;
+      const verifyingContract =
+        "0x2222222222222222222222222222222222222222" as Address;
+      const proof: WorkoutProof = {
+        user: addr,
+        telemetryHash: ("0x" + "ab".repeat(32)) as Bytes32,
+        streakCount: 3n,
+        nonce: 2n,
+        deadline: BigInt(Math.floor(Date.now() / 1000) + 3600)
+      };
+
+      // 1. Real TypedDataEncoder.getPayload output has EIP712Domain, numeric chainId 421614, and decimal string bigints
+      const capturedTypedPayloads: string[] = [];
+      const primaryProvider: Eip1193Provider = {
+        request: vi.fn(async ({ method, params }) => {
+          expect(method).toBe("eth_signTypedData_v4");
+          const rawJson = params?.[1] as string;
+          capturedTypedPayloads.push(rawJson);
+          const parsed = JSON.parse(rawJson) as {
+            readonly domain: Record<string, unknown>;
+            readonly types: Record<string, Array<TypedDataField>>;
+            readonly message: Record<string, unknown>;
+          };
+          expect(Array.isArray(parsed.types.EIP712Domain)).toBe(true);
+          expect(parsed.domain.chainId).toBe(421614);
+          expect(parsed.message.streakCount).toBe("3");
+          expect(parsed.message.nonce).toBe("2");
+          const typesWithoutDomain = { ...parsed.types };
+          delete typesWithoutDomain.EIP712Domain;
+          return backingWallet.signTypedData(
+            parsed.domain,
+            typesWithoutDomain,
+            parsed.message
+          );
+        })
+      };
+      const signer = createEip1193Signer(addr, primaryProvider);
+      expect(isExternalEip1193Signer(signer)).toBe(true);
+      expect(isExternalEip1193Signer(backingWallet)).toBe(false);
+
+      const signed = await signWorkoutProof(signer, proof, verifyingContract);
+      expect(verifyWorkoutProofSignature(signed, verifyingContract)).toBe(true);
+      expect(capturedTypedPayloads).toHaveLength(1);
+
+      // 2. Falls back to eth_signTypedData when wallet returns -32601 Method not found
+      const methodCalls: string[] = [];
+      const fallbackMethodProvider: Eip1193Provider = {
+        request: vi.fn(async ({ method, params }) => {
+          methodCalls.push(method);
+          if (method === "eth_signTypedData_v4") {
+            throw Object.assign(new Error("Method not found"), { code: -32601 });
+          }
+          const parsed = JSON.parse(params?.[1] as string) as {
+            readonly domain: Record<string, unknown>;
+            readonly types: Record<string, Array<TypedDataField>>;
+            readonly message: Record<string, unknown>;
+          };
+          const typesWithoutDomain = { ...parsed.types };
+          delete typesWithoutDomain.EIP712Domain;
+          return backingWallet.signTypedData(
+            parsed.domain,
+            typesWithoutDomain,
+            parsed.message
+          );
+        })
+      };
+      const fallbackSigned = await signWorkoutProof(
+        createEip1193Signer(addr, fallbackMethodProvider),
+        proof,
+        verifyingContract
+      );
+      expect(methodCalls).toEqual(["eth_signTypedData_v4", "eth_signTypedData"]);
+      expect(
+        verifyWorkoutProofSignature(fallbackSigned, verifyingContract)
+      ).toBe(true);
+
+      // 3. WC session namespace listing only eth_signTypedData routes directly to eth_signTypedData
+      const legacyNsRequest = vi.fn().mockResolvedValue("0x" + "11".repeat(65));
+      const legacyNsWrapped = wrapUniversalProviderAsEip1193({
+        session: {
+          namespaces: {
+            eip155: {
+              accounts: [`eip155:421614:${addr}`],
+              methods: ["personal_sign", "eth_signTypedData", "eth_sendTransaction"]
+            }
+          }
+        },
+        on: vi.fn(),
+        connect: vi.fn().mockResolvedValue(undefined),
+        request: legacyNsRequest
+      });
+      await legacyNsWrapped.request({
+        method: "eth_signTypedData_v4",
+        params: [addr, "{}"]
+      });
+      expect(legacyNsRequest).toHaveBeenCalledWith(
+        { method: "eth_signTypedData", params: [addr, "{}"] },
+        "eip155:421614"
+      );
+
+      // 4. Disconnected relay restarts transport before dispatching RPC; expired session fails before foregrounding
+      const openedUrls: string[] = [];
+      setPlatformOsForTesting("android");
+      setCanOpenUrlForTesting(async () => true);
+      setDeepLinkOpenerForTesting(async (url) => {
+        openedUrls.push(url);
+      });
+
+      const callOrder: string[] = [];
+      const restartTransport = vi.fn(async () => {
+        callOrder.push("restartTransport");
+      });
+      const relayReconnectWrapped = wrapUniversalProviderAsEip1193({
+        session: {
+          expiry: Math.floor(Date.now() / 1000) + 3600,
+          peer: { metadata: { name: "Bitget Wallet", redirect: { native: "bitget" } } },
+          namespaces: { eip155: { accounts: [`eip155:421614:${addr}`] } }
+        },
+        client: {
+          core: {
+            relayer: {
+              connected: false,
+              restartTransport
+            }
+          }
+        },
+        on: vi.fn(),
+        connect: vi.fn().mockResolvedValue(undefined),
+        request: vi.fn(async () => {
+          callOrder.push("request");
+          return "0x" + "22".repeat(65);
+        })
+      });
+      await expect(
+        relayReconnectWrapped.request({
+          method: "eth_signTypedData_v4",
+          params: [addr, "{}"]
+        })
+      ).resolves.toBe("0x" + "22".repeat(65));
+      expect(callOrder).toEqual(["restartTransport", "request"]);
+
+      const expiredSessionWrapped = wrapUniversalProviderAsEip1193({
+        session: {
+          expiry: Math.floor(Date.now() / 1000) - 60,
+          peer: { metadata: { name: "Bitget Wallet", redirect: { native: "bitget" } } },
+          namespaces: { eip155: { accounts: [`eip155:421614:${addr}`] } }
+        },
+        on: vi.fn(),
+        connect: vi.fn().mockResolvedValue(undefined),
+        request: vi.fn()
+      });
+      await expect(
+        expiredSessionWrapped.request({
+          method: "eth_signTypedData_v4",
+          params: [addr, "{}"]
+        })
+      ).rejects.toThrow(/expired/i);
+      expect(openedUrls).toEqual([]);
+
+      // 5. Bounded approval timeout & explicit cancel terminate stalled external wallet requests cleanly
+      vi.useFakeTimers();
+      try {
+        expect(DEFAULT_WALLET_RPC_APPROVAL_TIMEOUT_MS).toBe(90_000);
+        setWalletRpcTimeoutMsForTesting(5_000);
+        const neverResolvingProvider: Eip1193Provider = {
+          request: vi.fn(() => new Promise<never>(() => undefined))
+        };
+        const stalledSigner = createEip1193Signer(addr, neverResolvingProvider);
+
+        const timedOutSignPromise = signWorkoutProof(
+          stalledSigner,
+          proof,
+          verifyingContract
+        );
+        const caughtSignTimeout = timedOutSignPromise.catch(
+          (err: unknown) => err
+        );
+        await vi.advanceTimersByTimeAsync(5_000);
+        const signTimeoutErr = await caughtSignTimeout;
+        expect(signTimeoutErr).toBeInstanceOf(AuthError);
+        expect((signTimeoutErr as Error).message).toMatch(/timed out/i);
+        expect(vi.getTimerCount()).toBe(0);
+
+        const cancelledTxPromise = stalledSigner.sendTransaction({
+          to: verifyingContract,
+          data: "0x1234"
+        });
+        const caughtTxCancel = cancelledTxPromise.catch((err: unknown) => err);
+        cancelActiveExternalWalletRpc();
+        const txCancelErr = await caughtTxCancel;
+        expect(txCancelErr).toBeInstanceOf(AuthError);
+        expect((txCancelErr as Error).message).toMatch(/cancelled/i);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        resetWalletRpcTimeoutMsForTesting();
+        vi.useRealTimers();
+      }
+    });
+
+    it("waits for relay publish ACK before Android foregrounding, skips restartTransport when connected, and builds session-aware deep links with clean fallback (CHK-05 Android)", async () => {
+      const addr = Wallet.createRandom().address as Address;
+      const openedUrls: string[] = [];
+      setPlatformOsForTesting("android");
+      setCanOpenUrlForTesting(async () => true);
+      setDeepLinkOpenerForTesting(async (url) => {
+        openedUrls.push(url);
+      });
+
+      // 1. Session-aware redirect URL helper handles bare schemes, /wc paths, universal URLs, and encoding without double slashes
+      expect(
+        buildWalletConnectSessionRedirectUrl("bitget", "topic-abc/123")
+      ).toBe("bitget://wc?sessionTopic=topic-abc%2F123");
+      expect(
+        buildWalletConnectSessionRedirectUrl("bitget://", "topic-abc")
+      ).toBe("bitget://wc?sessionTopic=topic-abc");
+      expect(
+        buildWalletConnectSessionRedirectUrl("bitget://wc", "topic-abc")
+      ).toBe("bitget://wc?sessionTopic=topic-abc");
+      expect(
+        buildWalletConnectSessionRedirectUrl("bitget://wc/", "topic-abc")
+      ).toBe("bitget://wc?sessionTopic=topic-abc");
+      expect(
+        buildWalletConnectSessionRedirectUrl(
+          "https://metamask.app.link/",
+          "topic-abc"
+        )
+      ).toBe("https://metamask.app.link/wc?sessionTopic=topic-abc");
+      expect(buildWalletConnectSessionRedirectUrl("bitget://", "")).toBe(
+        "bitget://"
+      );
+
+      // 2. Fallback from parameterized native URL -> bare scheme -> universal redirect when rejected
+      const rejectedParameterizedProvider: UniversalProviderLike = {
+        session: {
+          topic: "topic-fallback-1",
+          peer: {
+            metadata: {
+              name: "Bitget Wallet",
+              redirect: {
+                native: "bitget",
+                universal: "https://bkcode.vip"
+              }
+            }
+          },
+          namespaces: { eip155: { accounts: [`eip155:421614:${addr}`] } }
+        },
+        on: vi.fn(),
+        connect: vi.fn().mockResolvedValue(undefined),
+        request: vi.fn()
+      };
+
+      // 2a. canOpenURL rejects parameterized URL -> falls back to bare scheme
+      openedUrls.length = 0;
+      setCanOpenUrlForTesting(async (url) => !url.includes("sessionTopic="));
+      expect(
+        await openConnectedExternalWalletApp(
+          rejectedParameterizedProvider,
+          "android"
+        )
+      ).toBe(true);
+      expect(openedUrls).toEqual(["bitget://"]);
+
+      // 2b. openURL rejects native scheme completely -> falls back to universal session-aware URL
+      openedUrls.length = 0;
+      setCanOpenUrlForTesting(async () => true);
+      setDeepLinkOpenerForTesting(async (url) => {
+        if (url.startsWith("bitget://")) {
+          throw new Error("Native scheme rejected");
+        }
+        openedUrls.push(url);
+      });
+      expect(
+        await openConnectedExternalWalletApp(
+          rejectedParameterizedProvider,
+          "android"
+        )
+      ).toBe(true);
+      expect(openedUrls).toEqual([
+        "https://bkcode.vip/wc?sessionTopic=topic-fallback-1"
+      ]);
+
+      // 3. Event-driven relay publish confirmation waits past 750ms, never calls restartTransport when connected,
+      // ignores unrelated topics, and emits relay delivery status events
+      openedUrls.length = 0;
+      setCanOpenUrlForTesting(async () => true);
+      setDeepLinkOpenerForTesting(async (url) => {
+        openedUrls.push(url);
+      });
+
+      const relayerListeners = new Map<string, Set<(payload: unknown) => void>>();
+      const emitRelayerEvent = (event: string, payload: unknown): void => {
+        for (const fn of Array.from(relayerListeners.get(event) ?? [])) {
+          fn(payload);
+        }
+      };
+
+      const restartTransport = vi.fn().mockResolvedValue(undefined);
+      const transportOpen = vi.fn().mockResolvedValue(undefined);
+      let resolveTypedData!: (sig: string) => void;
+
+      const connectedRelayerProvider: UniversalProviderLike = {
+        session: {
+          topic: "topic-active-42",
+          expiry: Math.floor(Date.now() / 1000) + 3600,
+          peer: {
+            metadata: {
+              name: "Bitget Wallet",
+              redirect: { native: "bitget" }
+            }
+          },
+          namespaces: { eip155: { accounts: [`eip155:421614:${addr}`] } }
+        },
+        client: {
+          core: {
+            relayer: {
+              connected: true,
+              restartTransport,
+              transportOpen,
+              events: {
+                on: (event, listener) => {
+                  const set = relayerListeners.get(event) ?? new Set();
+                  set.add(listener);
+                  relayerListeners.set(event, set);
+                },
+                off: (event, listener) => {
+                  relayerListeners.get(event)?.delete(listener);
+                }
+              }
+            }
+          }
+        },
+        on: vi.fn(),
+        connect: vi.fn().mockResolvedValue(undefined),
+        request: vi.fn(
+          () =>
+            new Promise<string>((resolve) => {
+              resolveTypedData = resolve;
+            })
+        )
+      };
+
+      const statusEvents: ExternalWalletRpcStatusEvent[] = [];
+      const unsubscribeStatus = subscribeExternalWalletRpcStatus((ev) => {
+        statusEvents.push(ev);
+      });
+
+      vi.useFakeTimers();
+      try {
+        const wrapped = wrapUniversalProviderAsEip1193(connectedRelayerProvider);
+        const rpcTask = wrapped.request({
+          method: "eth_signTypedData_v4",
+          params: [addr, "{}"]
+        });
+
+        // Wait past legacy 750ms threshold (1,500ms) while relay publish is still in flight
+        await vi.advanceTimersByTimeAsync(1_500);
+        expect(openedUrls).toEqual([]);
+        expect(restartTransport).not.toHaveBeenCalled();
+        expect(transportOpen).not.toHaveBeenCalled();
+
+        // Publish event for an unrelated topic must NOT trigger foregrounding
+        emitRelayerEvent("relayer_publish", {
+          method: "irn_publish",
+          params: { topic: "other-topic-999" }
+        });
+        await vi.advanceTimersByTimeAsync(
+          DEFAULT_WALLET_RPC_POST_PUBLISH_FLUSH_MS + 50
+        );
+        expect(openedUrls).toEqual([]);
+
+        // Relay confirms publish for active session topic -> foregrounds strictly after flush margin
+        emitRelayerEvent("relayer_publish", {
+          method: "irn_publish",
+          params: { topic: "topic-active-42" }
+        });
+        await vi.advanceTimersByTimeAsync(
+          DEFAULT_WALLET_RPC_POST_PUBLISH_FLUSH_MS - 1
+        );
+        expect(openedUrls).toEqual([]);
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(openedUrls).toEqual([
+          "bitget://wc?sessionTopic=topic-active-42"
+        ]);
+        expect(statusEvents.map((e) => e.phase)).toEqual([
+          "sending-to-relay",
+          "relay-published",
+          "wallet-foregrounded"
+        ]);
+        expect(statusEvents[2]?.relayConfirmed).toBe(true);
+        expect(statusEvents[2]?.targetUrl).toBe(
+          "bitget://wc?sessionTopic=topic-active-42"
+        );
+
+        resolveTypedData("0x" + "55".repeat(65));
+        await expect(rpcTask).resolves.toBe("0x" + "55".repeat(65));
+        expect(vi.getTimerCount()).toBe(0);
+        expect(relayerListeners.get("relayer_publish")?.size ?? 0).toBe(0);
+
+        // 4. Disconnected relay prefers transportOpen without calling restartTransport when transportOpen restores connection
+        const reconnectCallOrder: string[] = [];
+        const disconnectedRelayer = {
+          connected: false,
+          transportOpen: vi.fn(async () => {
+            reconnectCallOrder.push("transportOpen");
+            disconnectedRelayer.connected = true;
+          }),
+          restartTransport: vi.fn(async () => {
+            reconnectCallOrder.push("restartTransport");
+          })
+        };
+        const reconnectProvider = wrapUniversalProviderAsEip1193({
+          session: {
+            topic: "topic-reconnect-1",
+            expiry: Math.floor(Date.now() / 1000) + 3600,
+            peer: { metadata: { name: "Bitget Wallet", redirect: { native: "bitget" } } },
+            namespaces: { eip155: { accounts: [`eip155:421614:${addr}`] } }
+          },
+          client: { core: { relayer: disconnectedRelayer } },
+          on: vi.fn(),
+          connect: vi.fn().mockResolvedValue(undefined),
+          request: vi.fn(async () => {
+            reconnectCallOrder.push("request");
+            return "0x" + "66".repeat(65);
+          })
+        });
+        await expect(
+          reconnectProvider.request({
+            method: "eth_signTypedData_v4",
+            params: [addr, "{}"]
+          })
+        ).resolves.toBe("0x" + "66".repeat(65));
+        expect(reconnectCallOrder).toEqual(["transportOpen", "request"]);
+        expect(disconnectedRelayer.restartTransport).not.toHaveBeenCalled();
+
+        // 5. setWalletForegroundDelayMsForTesting remains backwards-compatible for post-publish flush override
+        openedUrls.length = 0;
+        setWalletForegroundDelayMsForTesting(50);
+        let resolveOverrideRpc!: (sig: string) => void;
+        const overrideClientListeners = new Map<
+          string,
+          Set<(payload: unknown) => void>
+        >();
+        const overrideWrapped = wrapUniversalProviderAsEip1193({
+          session: {
+            topic: "topic-override-7",
+            peer: { metadata: { name: "MetaMask Mobile" } },
+            namespaces: { eip155: { accounts: [`eip155:421614:${addr}`] } }
+          },
+          client: {
+            on: (event, listener) => {
+              const set = overrideClientListeners.get(event) ?? new Set();
+              set.add(listener);
+              overrideClientListeners.set(event, set);
+            },
+            off: (event, listener) => {
+              overrideClientListeners.get(event)?.delete(listener);
+            }
+          },
+          on: vi.fn(),
+          connect: vi.fn().mockResolvedValue(undefined),
+          request: vi.fn(
+            () =>
+              new Promise<string>((resolve) => {
+                resolveOverrideRpc = resolve;
+              })
+          )
+        });
+        const overrideTask = overrideWrapped.request({
+          method: "eth_sendTransaction",
+          params: [{ to: addr }]
+        });
+        await Promise.resolve();
+        for (const fn of Array.from(
+          overrideClientListeners.get("session_request_sent") ?? []
+        )) {
+          fn({
+            topic: "topic-override-7",
+            request: { method: "eth_sendTransaction" }
+          });
+        }
+        await vi.advanceTimersByTimeAsync(49);
+        expect(openedUrls).toEqual([]);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(openedUrls).toEqual([
+          "metamask://wc?sessionTopic=topic-override-7"
+        ]);
+        resolveOverrideRpc("0x" + "77".repeat(32));
+        await expect(overrideTask).resolves.toBe("0x" + "77".repeat(32));
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        unsubscribeStatus();
+        resetWalletForegroundDelayMsForTesting();
+        vi.useRealTimers();
+      }
     });
   });
 });

@@ -176,6 +176,7 @@ import {
   getFoodPresetUnitSpec,
   MicroCheckInScreen,
   MicroCheckInScreenProps,
+  sanitizeStepInput,
   scaleFoodPresetByUnits
 } from "../screens/MicroCheckInScreen";
 import { generate14DayPlan } from "../services/adaptivePlanEngine";
@@ -183,6 +184,7 @@ import {
   ADAPTIVE_STORAGE_KEYS,
   AdaptiveStorage,
   appendEphemeralFoodLog,
+  clearEphemeralStepLogs,
   DailyEphemeralLogBuffer,
   formatLocalCalendarDateKey,
   getDailyEphemeralLogBuffer,
@@ -192,6 +194,7 @@ import {
   purgeDailyEphemeralLogBuffer,
   recordEphemeralExerciseTick,
   recordEphemeralStepLog,
+  removeEphemeralFoodLog,
   resetAdaptiveStorage,
   rolloverStaleDailyEphemeralLogBuffer,
   saveDailyEphemeralLogBuffer,
@@ -984,8 +987,10 @@ describe("Ephemeral Daily Buffer & Dual-Mode Check-In Suite", () => {
 
       const notice = findByTestId(tree, "ephemeral-buffer-notice");
       expect(notice).not.toBeNull();
-      expect(extractText(notice!.children as React.ReactNode)).toContain("1 meals");
-      expect(extractText(notice!.children as React.ReactNode)).toContain("4,321 steps");
+      const noticeText = extractText(notice!.children as React.ReactNode);
+      expect(noticeText).toContain("0 meals");
+      expect(noticeText).toContain("1 food item");
+      expect(noticeText).toContain("4,321 steps");
       expect(hasText(tree, `1/${emptyDay.exercises.length} done`)).toBe(true);
 
       // Sign Daily Proof -> clears buffer & resets ephemeral counts while keeping proofSignedMap
@@ -1202,7 +1207,8 @@ describe("Ephemeral Daily Buffer & Dual-Mode Check-In Suite", () => {
         initialEphemeralBuffer: sameDayBuffer,
         onDispatchSignedClaim: vi.fn().mockResolvedValue(undefined)
       });
-      expect(hasText(treeSame, "1 meals")).toBe(true);
+      expect(hasText(treeSame, "0 meals")).toBe(true);
+      expect(hasText(treeSame, "1 food item")).toBe(true);
       expect(hasText(treeSame, "7,777 steps")).toBe(true);
       expect(hasText(treeSame, `1/${emptyDay.exercises.length} done`)).toBe(true);
 
@@ -1364,6 +1370,133 @@ describe("Ephemeral Daily Buffer & Dual-Mode Check-In Suite", () => {
 
       expect(hasText(tree, "Portion Amount (ml):")).toBe(true);
       expect(hasText(tree, "250ml Low-Fat Milk")).toBe(true);
+      await flushMicrotasks(12);
+    });
+
+    it("supports removing logged food items, sanitizing/collapsing manual steps with Reapply, and multi-meal Quick Check with undo (CHK-02, CHK-03)", async () => {
+      // 1. Step sanitizer strips leading zeros cleanly
+      expect(sanitizeStepInput("05000")).toBe("5000");
+      expect(sanitizeStepInput("000")).toBe("0");
+      expect(sanitizeStepInput("")).toBe("");
+      expect(sanitizeStepInput("12,345abc")).toBe("12345");
+
+      // 2. Detailed Log: food item removal recalculates calories/macros & does not inflate meals count
+      const onUpdateDailyPlan = vi.fn();
+      const detailedProps: MicroCheckInScreenProps = {
+        userAddress: wallet.address as Address,
+        verifyingContract: TEST_GATE_ADDRESS,
+        currentStreak: 1,
+        currentNonce: 0n,
+        signer: wallet,
+        dailyPlan: emptyDay,
+        cycleId,
+        vaultSecretHex: TEST_SECRET,
+        currentDateKey: "2026-11-21",
+        initialCheckInMode: "detailed",
+        initialStepCount: 0,
+        initialStepSource: "manual-fallback",
+        initialPedometerAvailable: false,
+        onUpdateDailyPlan,
+        onDispatchSignedClaim: vi.fn().mockResolvedValue(undefined)
+      };
+
+      let tree = renderWithHarness(MicroCheckInScreen, detailedProps);
+      await flushMicrotasks(10);
+
+      // Step input starts empty (NOT "0") so typing 5000 does not produce "05000"
+      const stepInput = findByLabel(tree, "Manual step count input");
+      expect(stepInput).not.toBeNull();
+      expect(stepInput?.value).toBe("");
+
+      // Log 2 food items in Detailed Log
+      (findByLabel(tree, "Log Food Portion")!.onPress as () => void)();
+      await flushMicrotasks(12);
+      tree = renderWithHarness(MicroCheckInScreen, detailedProps);
+
+      const eggChip = findByTestId(tree, "food-preset-chip-preset_whole_egg");
+      (eggChip!.onPress as () => void)();
+      tree = renderWithHarness(MicroCheckInScreen, detailedProps);
+      (findByLabel(tree, "Log Food Portion")!.onPress as () => void)();
+      await flushMicrotasks(12);
+      tree = renderWithHarness(MicroCheckInScreen, detailedProps);
+
+      // Single food items increment "food items", NOT "meals"
+      expect(hasText(tree, "0 meals • 2 food items")).toBe(true);
+      expect(hasText(tree, "Today's Logged Food Items (2)")).toBe(true);
+
+      const bufBeforeRemove = await getDailyEphemeralLogBuffer();
+      expect(bufBeforeRemove?.foodLogs).toHaveLength(2);
+      const eggEntryId = bufBeforeRemove!.foodLogs[1]!.id;
+
+      // Remove Whole Egg entry -> recalculates calories/macros and persists removal
+      const removeEggBtn = findByTestId(tree, `remove-food-item-${eggEntryId}`);
+      expect(removeEggBtn).not.toBeNull();
+      (removeEggBtn!.onPress as () => void)();
+      await flushMicrotasks(12);
+      tree = renderWithHarness(MicroCheckInScreen, detailedProps);
+
+      expect(hasText(tree, "0 meals • 1 food item")).toBe(true);
+      expect(hasText(tree, "Today's Logged Food Items (1)")).toBe(true);
+      const bufAfterRemove = await getDailyEphemeralLogBuffer();
+      expect(bufAfterRemove?.foodLogs).toHaveLength(1);
+
+      // Storage helper removeEphemeralFoodLog & clearEphemeralStepLogs work cleanly
+      expect(await removeEphemeralFoodLog("non-existent-id")).not.toBeNull();
+
+      // Apply manual steps with leading zero input -> sanitizes to 5000 & collapses input to applied summary + Reapply
+      (findByLabel(tree, "Manual step count input")!.onChangeText as (v: string) => void)(
+        "05000"
+      );
+      tree = renderWithHarness(MicroCheckInScreen, detailedProps);
+      expect(findByLabel(tree, "Manual step count input")!.value).toBe("5000");
+
+      (findByLabel(tree, "Apply Manual Steps")!.onPress as () => void)();
+      await flushMicrotasks(12);
+      tree = renderWithHarness(MicroCheckInScreen, detailedProps);
+
+      expect(findByLabel(tree, "Manual step count input")).toBeNull();
+      expect(findByTestId(tree, "manual-steps-applied-summary")).not.toBeNull();
+      expect(hasText(tree, "Applied: 5,000 steps")).toBe(true);
+
+      // Tap Reapply -> clears applied step summary & re-opens empty input box
+      const reapplyBtn = findByTestId(tree, "reapply-manual-steps-btn");
+      expect(reapplyBtn).not.toBeNull();
+      (reapplyBtn!.onPress as () => void)();
+      await flushMicrotasks(12);
+      tree = renderWithHarness(MicroCheckInScreen, detailedProps);
+
+      expect(findByTestId(tree, "manual-steps-applied-summary")).toBeNull();
+      const reopenedInput = findByLabel(tree, "Manual step count input");
+      expect(reopenedInput).not.toBeNull();
+      expect(reopenedInput?.value).toBe("");
+      const bufAfterReapply = await getDailyEphemeralLogBuffer();
+      expect(bufAfterReapply?.stepLogs).toHaveLength(0);
+      expect(await clearEphemeralStepLogs()).not.toBeNull();
+
+      // 3. Switch to Quick Check -> log multiple meals across the day and undo the last meal
+      (findByTestId(tree, "checkin-mode-quick")!.onPress as () => void)();
+      tree = renderWithHarness(MicroCheckInScreen, detailedProps);
+
+      for (let m = 1; m <= 3; m += 1) {
+        const quickBtn = findByTestId(tree, "quick-nutrition-done-btn");
+        expect(quickBtn).not.toBeNull();
+        expect(quickBtn?.disabled).toBe(false);
+        (quickBtn!.onPress as () => void)();
+        await flushMicrotasks(12);
+        tree = renderWithHarness(MicroCheckInScreen, detailedProps);
+      }
+
+      expect(hasText(tree, "3 meals logged")).toBe(true);
+      expect(hasText(tree, "+ Log Another Meal")).toBe(true);
+
+      // Undo last quick meal -> drops from 3 meals to 2 meals
+      const undoBtn = findByTestId(tree, "quick-nutrition-undo-btn");
+      expect(undoBtn).not.toBeNull();
+      (undoBtn!.onPress as () => void)();
+      await flushMicrotasks(12);
+      tree = renderWithHarness(MicroCheckInScreen, detailedProps);
+
+      expect(hasText(tree, "2 meals logged")).toBe(true);
     });
   });
 });

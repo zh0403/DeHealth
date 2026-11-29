@@ -55,7 +55,9 @@ import {
   InMemoryKeyStore,
   isValidVaultSecret,
   provisionVaultSecret,
+  resetSecureStoreLoaderForTesting,
   SecureKeyStore,
+  setSecureStoreLoaderForTesting,
   VAULT_SECRET_STORAGE_KEY,
   VaultKeyUnavailableError,
   WebLocalStorageKeyStore
@@ -85,6 +87,7 @@ describe("SOV-01: per-install vault key provisioning", () => {
   });
 
   afterEach(() => {
+    resetSecureStoreLoaderForTesting();
     vi.unstubAllGlobals();
     resetAdaptiveStorage();
   });
@@ -231,11 +234,58 @@ describe("SOV-01: per-install vault key provisioning", () => {
       expect(await createPlatformKeyStore()).toBeInstanceOf(InMemoryKeyStore);
     });
 
-    it("refuses on React Native when the secure keystore is unavailable", async () => {
+    it("refuses on React Native when the secure keystore is unavailable and includes diagnostic reason", async () => {
       vi.stubGlobal("navigator", { product: "ReactNative" });
-      await expect(createPlatformKeyStore()).rejects.toBeInstanceOf(
-        VaultKeyUnavailableError
+      await expect(createPlatformKeyStore()).rejects.toMatchObject({
+        name: "VaultKeyUnavailableError",
+        message:
+          "Secure keystore is unavailable on this device; refusing to open the local vault. (ExpoSecureStore.isAvailableAsync() returned false)"
+      });
+
+      setSecureStoreLoaderForTesting({
+        dynamicImport: async () => {
+          throw new Error("Metro async chunk failed");
+        },
+        syncRequire: () => {
+          throw new Error("Native module ExpoSecureStore not found");
+        }
+      });
+      await expect(createPlatformKeyStore()).rejects.toThrow(
+        /Secure keystore is unavailable on this device; refusing to open the local vault\. \(Native module ExpoSecureStore not found\)/
       );
+    });
+
+    it("unwraps { default: ... } module exports and falls back to synchronous require when dynamic import fails", async () => {
+      vi.stubGlobal("navigator", { product: "ReactNative" });
+      const items = new Map<string, string>();
+      const fakeNativeStore = {
+        isAvailableAsync: async () => true,
+        getItemAsync: async (k: string) => items.get(k) ?? null,
+        setItemAsync: async (k: string, v: string) => {
+          items.set(k, v);
+        }
+      };
+
+      // Case 1: dynamic import returns `{ default: SecureStore }` wrapper
+      setSecureStoreLoaderForTesting({
+        dynamicImport: async () => ({ default: fakeNativeStore }),
+        syncRequire: () => {
+          throw new Error("should not reach require");
+        }
+      });
+      const fromDefault = await createPlatformKeyStore();
+      await fromDefault.setItem("k1", "v1");
+      expect(await fromDefault.getItem("k1")).toBe("v1");
+
+      // Case 2: dynamic import fails in Metro/Hermes; falls back to synchronous CJS require
+      setSecureStoreLoaderForTesting({
+        dynamicImport: async () => {
+          throw new Error("async import unsupported");
+        },
+        syncRequire: () => fakeNativeStore
+      });
+      const fromRequire = await createPlatformKeyStore();
+      expect(await fromRequire.getItem("k1")).toBe("v1");
     });
 
     it("survives a localStorage that throws on access", async () => {
