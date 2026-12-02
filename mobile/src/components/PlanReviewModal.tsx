@@ -6,7 +6,7 @@ import {
   ProposedPlanReview,
   ProposedPlanReviewSchema
 } from "@dehealth/shared";
-import React from "react";
+import React, { useMemo } from "react";
 import {
   Modal,
   Pressable,
@@ -16,6 +16,8 @@ import {
   View
 } from "react-native";
 import { createDefaultExercises } from "../services/adaptivePlanEngine";
+import { ThemeTokens, useTheme } from "../theme";
+import { AppIcon } from "./AppIcon";
 
 export const BI_WEEKLY_DURATION_MS = 14 * 24 * 60 * 60 * 1000; // 14 days in ms
 
@@ -180,6 +182,9 @@ export const PlanReviewModal: React.FC<PlanReviewModalProps> = ({
   onKeepCurrentPlan,
   onClose
 }) => {
+  const { theme } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+
   if (!review) {
     return null;
   }
@@ -198,12 +203,17 @@ export const PlanReviewModal: React.FC<PlanReviewModalProps> = ({
         <View style={styles.modalContainer}>
           <ScrollView contentContainerStyle={styles.scrollContent}>
             <View style={styles.headerRow}>
-              <View>
+              <View style={styles.headerTextCol}>
                 <Text style={styles.badgeText}>14-DAY PHYSIOLOGY AUDIT</Text>
                 <Text style={styles.title}>Bi-Weekly Plan Review</Text>
               </View>
-              <Pressable style={styles.closeIconBtn} onPress={onClose}>
-                <Text style={styles.closeIconText}>✕</Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Close Plan Review"
+                style={styles.closeIconBtn}
+                onPress={onClose}
+              >
+                <AppIcon name="x" size={16} color={theme.colors.textSecondary} />
               </Pressable>
             </View>
 
@@ -242,7 +252,6 @@ export const PlanReviewModal: React.FC<PlanReviewModalProps> = ({
               SIDE-BY-SIDE TARGET COMPARISON
             </Text>
             <View style={styles.comparisonGrid}>
-              {/* Current Plan Column */}
               <View style={styles.comparisonColumn}>
                 <Text style={styles.columnHeader}>Current Plan</Text>
                 <Text style={styles.calorieBig}>
@@ -268,7 +277,6 @@ export const PlanReviewModal: React.FC<PlanReviewModalProps> = ({
                 </View>
               </View>
 
-              {/* Proposed Plan Column */}
               <View
                 style={[styles.comparisonColumn, styles.comparisonColumnProposed]}
               >
@@ -302,9 +310,12 @@ export const PlanReviewModal: React.FC<PlanReviewModalProps> = ({
 
             {/* Deterministic Rationale Box */}
             <View style={styles.rationaleBox}>
-              <Text style={styles.rationaleTitle}>
-                ⚡ Deterministic Engine Rationale
-              </Text>
+              <View style={styles.rationaleTitleRow}>
+                <AppIcon name="zap" size={13} color={theme.colors.accent} />
+                <Text style={styles.rationaleTitle}>
+                  Deterministic Engine Rationale
+                </Text>
+              </View>
               <Text style={styles.rationaleBody}>{review.rationale}</Text>
             </View>
 
@@ -337,197 +348,218 @@ export const PlanReviewModal: React.FC<PlanReviewModalProps> = ({
   );
 };
 
-const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: "rgba(2, 6, 23, 0.88)",
-    justifyContent: "center",
-    alignItems: "center",
-    padding: 16
-  },
-  modalContainer: {
-    width: "100%",
-    maxWidth: 400,
-    maxHeight: "90%",
-    backgroundColor: "#0F172A",
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: "#334155",
-    overflow: "hidden"
-  },
-  scrollContent: {
-    padding: 18
-  },
-  headerRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "flex-start",
-    marginBottom: 14
-  },
-  badgeText: {
-    fontSize: 10,
-    fontWeight: "800",
-    color: "#38BDF8",
-    letterSpacing: 0.8,
-    marginBottom: 2
-  },
-  title: {
-    fontSize: 20,
-    fontWeight: "800",
-    color: "#F8FAFC"
-  },
-  closeIconBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    backgroundColor: "#1E293B",
-    alignItems: "center",
-    justifyContent: "center"
-  },
-  closeIconText: {
-    fontSize: 14,
-    color: "#94A3B8",
-    fontWeight: "700"
-  },
-  summaryRow: {
-    flexDirection: "row",
-    gap: 8,
-    marginBottom: 16
-  },
-  summaryStatBox: {
-    flex: 1,
-    backgroundColor: "#161F30",
-    borderRadius: 12,
-    padding: 10,
-    alignItems: "center"
-  },
-  summaryStatLabel: {
-    fontSize: 10,
-    color: "#94A3B8",
-    marginBottom: 2
-  },
-  summaryStatValue: {
-    fontSize: 15,
-    fontWeight: "800",
-    color: "#F8FAFC"
-  },
-  summaryStatSub: {
-    fontSize: 10,
-    color: "#64748B",
-    marginTop: 2
-  },
-  sectionLabel: {
-    fontSize: 11,
-    fontWeight: "800",
-    color: "#94A3B8",
-    letterSpacing: 0.5,
-    marginBottom: 8
-  },
-  comparisonGrid: {
-    flexDirection: "row",
-    gap: 10,
-    marginBottom: 14
-  },
-  comparisonColumn: {
-    flex: 1,
-    backgroundColor: "#161F30",
-    borderRadius: 14,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: "#1E293B"
-  },
-  comparisonColumnProposed: {
-    borderColor: "#10B981",
-    backgroundColor: "#052E16"
-  },
-  columnHeader: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: "#94A3B8",
-    marginBottom: 4
-  },
-  columnHeaderProposed: {
-    fontSize: 11,
-    fontWeight: "800",
-    color: "#34D399",
-    marginBottom: 4
-  },
-  calorieBig: {
-    fontSize: 18,
-    fontWeight: "800",
-    color: "#F8FAFC",
-    marginBottom: 10
-  },
-  calorieBigProposed: {
-    fontSize: 18,
-    fontWeight: "800",
-    color: "#10B981",
-    marginBottom: 10
-  },
-  macroLine: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    paddingVertical: 3
-  },
-  macroName: {
-    fontSize: 12,
-    color: "#94A3B8"
-  },
-  macroVal: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#E2E8F0"
-  },
-  macroValProposed: {
-    fontSize: 12,
-    fontWeight: "800",
-    color: "#A7F3D0"
-  },
-  rationaleBox: {
-    backgroundColor: "#161F30",
-    borderRadius: 12,
-    padding: 12,
-    marginBottom: 16,
-    borderLeftWidth: 3,
-    borderLeftColor: "#38BDF8"
-  },
-  rationaleTitle: {
-    fontSize: 12,
-    fontWeight: "800",
-    color: "#38BDF8",
-    marginBottom: 4
-  },
-  rationaleBody: {
-    fontSize: 12,
-    color: "#E2E8F0",
-    lineHeight: 18
-  },
-  actionRow: {
-    gap: 8
-  },
-  approveButton: {
-    backgroundColor: "#10B981",
-    paddingVertical: 14,
-    borderRadius: 12,
-    alignItems: "center"
-  },
-  approveButtonText: {
-    fontSize: 14,
-    fontWeight: "800",
-    color: "#052E16"
-  },
-  keepButton: {
-    backgroundColor: "#1E293B",
-    paddingVertical: 12,
-    borderRadius: 12,
-    alignItems: "center",
-    borderWidth: 1,
-    borderColor: "#334155"
-  },
-  keepButtonText: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: "#CBD5E1"
-  }
-});
+function createStyles(theme: ThemeTokens) {
+  const { colors, radii, shadows, typography } = theme;
+  return StyleSheet.create({
+    backdrop: {
+      flex: 1,
+      backgroundColor: colors.overlay,
+      justifyContent: "center",
+      alignItems: "center",
+      padding: 16
+    },
+    modalContainer: {
+      width: "100%",
+      maxWidth: 400,
+      maxHeight: "90%",
+      backgroundColor: colors.surface,
+      borderRadius: radii.xl,
+      borderWidth: 1,
+      borderColor: colors.border,
+      overflow: "hidden",
+      ...shadows.modal
+    },
+    scrollContent: {
+      padding: 20
+    },
+    headerRow: {
+      flexDirection: "row",
+      justifyContent: "space-between",
+      alignItems: "flex-start",
+      marginBottom: 14,
+      gap: 10
+    },
+    headerTextCol: {
+      flex: 1
+    },
+    badgeText: {
+      fontSize: 11,
+      fontWeight: "700",
+      color: colors.accent,
+      letterSpacing: 0.7,
+      marginBottom: 2
+    },
+    title: {
+      fontSize: 20,
+      fontWeight: "800",
+      color: colors.textPrimary,
+      letterSpacing: -0.3
+    },
+    closeIconBtn: {
+      width: 32,
+      height: 32,
+      borderRadius: 16,
+      backgroundColor: colors.surfaceMuted,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    summaryRow: {
+      flexDirection: "row",
+      gap: 8,
+      marginBottom: 16
+    },
+    summaryStatBox: {
+      flex: 1,
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.md,
+      padding: 10,
+      alignItems: "center"
+    },
+    summaryStatLabel: {
+      fontSize: 10,
+      fontWeight: "600",
+      color: colors.textMuted,
+      marginBottom: 2
+    },
+    summaryStatValue: {
+      ...typography.tabularNums,
+      fontSize: 15,
+      fontWeight: "800",
+      color: colors.textPrimary
+    },
+    summaryStatSub: {
+      ...typography.tabularNums,
+      fontSize: 10,
+      color: colors.textSecondary,
+      marginTop: 2
+    },
+    sectionLabel: {
+      fontSize: 11,
+      fontWeight: "700",
+      color: colors.textMuted,
+      letterSpacing: 0.5,
+      marginBottom: 8
+    },
+    comparisonGrid: {
+      flexDirection: "row",
+      gap: 10,
+      marginBottom: 14
+    },
+    comparisonColumn: {
+      flex: 1,
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.md,
+      padding: 12,
+      borderWidth: 1,
+      borderColor: colors.border
+    },
+    comparisonColumnProposed: {
+      borderColor: colors.accent,
+      backgroundColor: colors.accentSoft
+    },
+    columnHeader: {
+      fontSize: 11,
+      fontWeight: "700",
+      color: colors.textSecondary,
+      marginBottom: 4
+    },
+    columnHeaderProposed: {
+      ...typography.tabularNums,
+      fontSize: 11,
+      fontWeight: "700",
+      color: colors.accent,
+      marginBottom: 4
+    },
+    calorieBig: {
+      ...typography.tabularNums,
+      fontSize: 18,
+      fontWeight: "800",
+      color: colors.textPrimary,
+      marginBottom: 10
+    },
+    calorieBigProposed: {
+      ...typography.tabularNums,
+      fontSize: 18,
+      fontWeight: "800",
+      color: colors.accent,
+      marginBottom: 10
+    },
+    macroLine: {
+      flexDirection: "row",
+      justifyContent: "space-between",
+      paddingVertical: 3
+    },
+    macroName: {
+      fontSize: 12,
+      color: colors.textSecondary
+    },
+    macroVal: {
+      ...typography.tabularNums,
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.textPrimary
+    },
+    macroValProposed: {
+      ...typography.tabularNums,
+      fontSize: 12,
+      fontWeight: "800",
+      color: colors.accent
+    },
+    rationaleBox: {
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.md,
+      padding: 12,
+      marginBottom: 16,
+      borderLeftWidth: 3,
+      borderLeftColor: colors.accent
+    },
+    rationaleTitleRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 5,
+      marginBottom: 4
+    },
+    rationaleTitle: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.accent
+    },
+    rationaleBody: {
+      fontSize: 12,
+      color: colors.textSecondary,
+      lineHeight: 18
+    },
+    actionRow: {
+      gap: 8
+    },
+    approveButton: {
+      backgroundColor: colors.accent,
+      minHeight: 46,
+      paddingVertical: 13,
+      borderRadius: radii.md,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    approveButtonText: {
+      fontSize: 14,
+      fontWeight: "700",
+      color: colors.accentText
+    },
+    keepButton: {
+      backgroundColor: colors.surface,
+      minHeight: 44,
+      paddingVertical: 11,
+      borderRadius: radii.md,
+      alignItems: "center",
+      justifyContent: "center",
+      borderWidth: 1,
+      borderColor: colors.borderStrong
+    },
+    keepButtonText: {
+      fontSize: 13,
+      fontWeight: "700",
+      color: colors.textPrimary
+    }
+  });
+}
 

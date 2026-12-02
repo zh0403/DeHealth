@@ -1,7 +1,9 @@
 import { Address } from "@dehealth/shared";
-import React, { useRef, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { AppIcon } from "../components/AppIcon";
 import { WalletConnectQrModal } from "../components/WalletConnectQrModal";
+import { ThemeTokens, useTheme } from "../theme";
 
 function toErrorMessage(error: unknown): string {
   if (error instanceof Error && error.message.trim().length > 0) {
@@ -49,6 +51,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   onCancelWalletConnect,
   onError
 }) => {
+  const { mode, theme, toggleTheme } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [pendingMethod, setPendingMethod] = useState<PendingAuthMethod>(null);
   const isSubmittingRef = useRef<boolean>(false);
@@ -106,37 +111,76 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       contentContainerStyle={styles.scrollContent}
       keyboardShouldPersistTaps="handled"
     >
-      {/* Header */}
-      <View style={styles.header}>
+      {/* Top Bar: Privacy Pill + Theme Toggle */}
+      <View style={styles.topUtilityRow}>
         <View style={styles.sovereigntyPill}>
+          <AppIcon name="lock" size={12} color={theme.colors.success} />
           <Text style={styles.sovereigntyPillText}>
-            🔒 100% On-Device Biometric Vault
+            100% On-Device Biometric Vault
           </Text>
+        </View>
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={
+            mode === "light" ? "Switch to Dark Mode" : "Switch to Light Mode"
+          }
+          testID="theme-toggle-btn"
+          style={({ pressed }) => [
+            styles.themeToggleBtn,
+            pressed ? styles.buttonPressed : null
+          ]}
+          onPress={toggleTheme}
+        >
+          <AppIcon
+            name={mode === "light" ? "moon" : "sun"}
+            size={16}
+            color={theme.colors.textSecondary}
+          />
+        </Pressable>
+      </View>
+
+      {/* Editorial Brand Hero */}
+      <View style={styles.heroSection}>
+        <View style={styles.brandIconBadge}>
+          <AppIcon name="activity" size={26} color={theme.colors.accent} />
         </View>
         <Text style={styles.title}>DeHealth Protocol</Text>
         <Text style={styles.subtitle}>
-          Verify daily fitness & nutrition commitments on Arbitrum Sepolia while
-          keeping all personal health metrics encrypted on your device.
+          Private, verifiable daily fitness & nutrition habits — encrypted on
+          your device, rewarded on Arbitrum Sepolia.
         </Text>
       </View>
 
       {/* Inline Auth Error Banner */}
       {inlineError ? (
         <View testID="login-error-banner" style={styles.errorBanner}>
+          <AppIcon
+            name="alert-circle"
+            size={16}
+            color={theme.colors.danger}
+          />
           <Text style={styles.errorText}>{inlineError}</Text>
         </View>
       ) : null}
 
-      {/* Path 1: Google OAuth (Embedded Non-Custodial Vault) */}
-      <View style={styles.authCard}>
-        <Text style={styles.cardEyebrow}>
-          PATH 1 • EMBEDDED NON-CUSTODIAL VAULT
-        </Text>
-        <Text style={styles.cardTitle}>Sign in with Google</Text>
+      {/* Primary Option: Google OAuth (Embedded Non-Custodial Vault) */}
+      <View style={[styles.authCard, styles.primaryCard]}>
+        <View style={styles.cardHeaderRow}>
+          <View style={styles.cardIconWrapPrimary}>
+            <AppIcon name="shield" size={16} color={theme.colors.accent} />
+          </View>
+          <View style={styles.cardHeaderMeta}>
+            <Text style={styles.cardTitle}>Sign in with Google</Text>
+            <Text style={styles.cardEyebrow}>
+              Embedded Non-Custodial Vault
+            </Text>
+          </View>
+        </View>
         <Text style={styles.cardDescription}>
           {isSupabaseConfigured
-            ? "Authenticate via Google OAuth with automatic non-custodial Arbitrum Sepolia wallet provisioning on-device."
-            : "Authenticate with an on-device embedded Arbitrum Sepolia wallet (offline mode active while Supabase OAuth is unconfigured)."}
+            ? "Sign in with Google to provision your on-device Arbitrum Sepolia wallet with encrypted cross-device backup."
+            : "Continue with an on-device embedded Arbitrum Sepolia wallet (offline mode active)."}
         </Text>
 
         <Pressable
@@ -157,18 +201,34 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               ? "Signing in with Google..."
               : "Sign in with Google"}
           </Text>
+          <AppIcon
+            name="arrow-right"
+            size={16}
+            color={theme.colors.accentText}
+          />
         </Pressable>
       </View>
 
-      {/* Path 2: WalletConnect v2 (External EIP-1193 Wallet) */}
+      {/* Secondary Option: WalletConnect v2 (External EIP-1193 Wallet) */}
       <View style={styles.authCard}>
-        <Text style={styles.cardEyebrow}>
-          PATH 2 • EXTERNAL WALLET (WALLETCONNECT V2)
-        </Text>
-        <Text style={styles.cardTitle}>Sign in with WalletConnect</Text>
+        <View style={styles.cardHeaderRow}>
+          <View style={styles.cardIconWrapMuted}>
+            <AppIcon
+              name="smartphone"
+              size={16}
+              color={theme.colors.textSecondary}
+            />
+          </View>
+          <View style={styles.cardHeaderMeta}>
+            <Text style={styles.cardTitle}>Sign in with WalletConnect</Text>
+            <Text style={styles.cardEyebrowMuted}>
+              External Wallet • EIP-712
+            </Text>
+          </View>
+        </View>
         <Text style={styles.cardDescription}>
-          Pair Bitget Wallet, MetaMask, Trust Wallet, or a desktop wallet over
-          WalletConnect v2 for non-custodial Arbitrum Sepolia EIP-712 signing.
+          Connect Bitget Wallet, MetaMask, Trust Wallet, or a desktop wallet for
+          direct non-custodial signing.
         </Text>
         <Text
           testID="login-walletconnect-status"
@@ -191,13 +251,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           testID="login-walletconnect-button"
           disabled={isSubmitting}
           style={({ pressed }) => [
-            styles.walletConnectButton,
+            styles.secondaryButton,
             isSubmitting ? styles.buttonDisabled : null,
             pressed ? styles.buttonPressed : null
           ]}
           onPress={handleWalletConnectSignIn}
         >
-          <Text style={styles.walletConnectButtonText}>
+          <Text style={styles.secondaryButtonText}>
             {pendingMethod === "walletconnect"
               ? "Connecting WalletConnect..."
               : "Sign in with WalletConnect"}
@@ -205,11 +265,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         </Pressable>
       </View>
 
-      <Text style={styles.footerNote}>
-        Private keys never leave encrypted hardware/OS storage or your external
-        wallet. Zero raw biometrics, meals, weights, or step counts are ever
-        uploaded.
-      </Text>
+      {/* Compact Zero-Egress Footer */}
+      <View style={styles.footerContainer}>
+        <AppIcon name="shield" size={13} color={theme.colors.textMuted} />
+        <Text style={styles.footerNote}>
+          Zero-egress architecture: raw biometrics, meals, weights, and steps
+          never leave your encrypted device storage.
+        </Text>
+      </View>
 
       <WalletConnectQrModal
         visible={effectivePairingUri !== null}
@@ -220,131 +283,214 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   );
 };
 
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: "#0B0F17"
-  },
-  scrollContent: {
-    padding: 20,
-    paddingBottom: 40
-  },
-  header: {
-    marginBottom: 20
-  },
-  sovereigntyPill: {
-    alignSelf: "flex-start",
-    backgroundColor: "#052E16",
-    borderWidth: 1,
-    borderColor: "rgba(16, 185, 129, 0.45)",
-    borderRadius: 999,
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    marginBottom: 12
-  },
-  sovereigntyPillText: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: "#34D399",
-    letterSpacing: 0.3
-  },
-  title: {
-    fontSize: 28,
-    fontWeight: "800",
-    color: "#F8FAFC",
-    letterSpacing: 0.2,
-    marginBottom: 8
-  },
-  subtitle: {
-    fontSize: 13,
-    color: "#94A3B8",
-    lineHeight: 20
-  },
-  errorBanner: {
-    backgroundColor: "#450A0A",
-    borderColor: "#EF4444",
-    borderWidth: 1,
-    borderRadius: 12,
-    padding: 12,
-    marginBottom: 16
-  },
-  errorText: {
-    color: "#F87171",
-    fontSize: 13,
-    fontWeight: "600"
-  },
-  authCard: {
-    backgroundColor: "#0F172A",
-    borderColor: "#1E293B",
-    borderWidth: 1,
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 16
-  },
-  cardEyebrow: {
-    fontSize: 10,
-    fontWeight: "800",
-    color: "#38BDF8",
-    letterSpacing: 0.7,
-    marginBottom: 4
-  },
-  cardTitle: {
-    fontSize: 18,
-    fontWeight: "700",
-    color: "#F8FAFC",
-    marginBottom: 6
-  },
-  cardDescription: {
-    fontSize: 12,
-    color: "#94A3B8",
-    lineHeight: 18,
-    marginBottom: 14
-  },
-  statusSubtitle: {
-    fontSize: 11,
-    fontWeight: "600",
-    lineHeight: 16,
-    marginBottom: 12
-  },
-  statusConfigured: {
-    color: "#10B981"
-  },
-  statusUnconfigured: {
-    color: "#FBBF24"
-  },
-  primaryButton: {
-    backgroundColor: "#38BDF8",
-    paddingVertical: 14,
-    borderRadius: 12,
-    alignItems: "center"
-  },
-  primaryButtonText: {
-    fontSize: 14,
-    fontWeight: "800",
-    color: "#082F49"
-  },
-  walletConnectButton: {
-    backgroundColor: "#10B981",
-    paddingVertical: 14,
-    borderRadius: 12,
-    alignItems: "center"
-  },
-  walletConnectButtonText: {
-    fontSize: 14,
-    fontWeight: "800",
-    color: "#052E16"
-  },
-  footerNote: {
-    fontSize: 11,
-    color: "#64748B",
-    textAlign: "center",
-    lineHeight: 16,
-    marginTop: 4
-  },
-  buttonDisabled: {
-    opacity: 0.55
-  },
-  buttonPressed: {
-    opacity: 0.78
-  }
-});
+function createStyles(theme: ThemeTokens) {
+  const { colors, radii, shadows } = theme;
+  return StyleSheet.create({
+    container: {
+      flex: 1,
+      backgroundColor: colors.bg
+    },
+    scrollContent: {
+      paddingHorizontal: 20,
+      paddingTop: 16,
+      paddingBottom: 36
+    },
+    topUtilityRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      marginBottom: 24
+    },
+    sovereigntyPill: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 6,
+      backgroundColor: colors.successSoft,
+      borderRadius: radii.pill,
+      paddingHorizontal: 12,
+      paddingVertical: 6
+    },
+    sovereigntyPillText: {
+      fontSize: 11,
+      fontWeight: "700",
+      color: colors.success
+    },
+    themeToggleBtn: {
+      width: 36,
+      height: 36,
+      borderRadius: radii.pill,
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.border,
+      alignItems: "center",
+      justifyContent: "center",
+      ...shadows.card
+    },
+    heroSection: {
+      marginBottom: 24
+    },
+    brandIconBadge: {
+      width: 48,
+      height: 48,
+      borderRadius: radii.lg,
+      backgroundColor: colors.accentSoft,
+      alignItems: "center",
+      justifyContent: "center",
+      marginBottom: 14
+    },
+    title: {
+      fontSize: 30,
+      lineHeight: 36,
+      fontWeight: "800",
+      color: colors.textPrimary,
+      letterSpacing: -0.6,
+      marginBottom: 8
+    },
+    subtitle: {
+      fontSize: 14,
+      color: colors.textSecondary,
+      lineHeight: 21
+    },
+    errorBanner: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+      backgroundColor: colors.dangerSoft,
+      borderColor: colors.danger,
+      borderWidth: 1,
+      borderRadius: radii.md,
+      padding: 12,
+      marginBottom: 16
+    },
+    errorText: {
+      color: colors.danger,
+      fontSize: 13,
+      fontWeight: "600",
+      flex: 1
+    },
+    authCard: {
+      backgroundColor: colors.surface,
+      borderColor: colors.border,
+      borderWidth: 1,
+      borderRadius: radii.lg,
+      padding: 18,
+      marginBottom: 14,
+      ...shadows.card
+    },
+    primaryCard: {
+      borderColor: colors.border
+    },
+    cardHeaderRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 12,
+      marginBottom: 10
+    },
+    cardIconWrapPrimary: {
+      width: 36,
+      height: 36,
+      borderRadius: radii.md,
+      backgroundColor: colors.accentSoft,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    cardIconWrapMuted: {
+      width: 36,
+      height: 36,
+      borderRadius: radii.md,
+      backgroundColor: colors.surfaceMuted,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    cardHeaderMeta: {
+      flex: 1
+    },
+    cardTitle: {
+      fontSize: 16,
+      fontWeight: "700",
+      color: colors.textPrimary
+    },
+    cardEyebrow: {
+      fontSize: 11,
+      fontWeight: "600",
+      color: colors.accent,
+      marginTop: 1
+    },
+    cardEyebrowMuted: {
+      fontSize: 11,
+      fontWeight: "600",
+      color: colors.textMuted,
+      marginTop: 1
+    },
+    cardDescription: {
+      fontSize: 13,
+      color: colors.textSecondary,
+      lineHeight: 19,
+      marginBottom: 14
+    },
+    statusSubtitle: {
+      fontSize: 11,
+      fontWeight: "600",
+      lineHeight: 16,
+      marginBottom: 12
+    },
+    statusConfigured: {
+      color: colors.success
+    },
+    statusUnconfigured: {
+      color: colors.warning
+    },
+    primaryButton: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 8,
+      backgroundColor: colors.accent,
+      minHeight: 48,
+      paddingVertical: 13,
+      paddingHorizontal: 16,
+      borderRadius: radii.md
+    },
+    primaryButtonText: {
+      fontSize: 14,
+      fontWeight: "700",
+      color: colors.accentText
+    },
+    secondaryButton: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: colors.surface,
+      borderWidth: 1.5,
+      borderColor: colors.borderStrong,
+      minHeight: 48,
+      paddingVertical: 13,
+      paddingHorizontal: 16,
+      borderRadius: radii.md
+    },
+    secondaryButtonText: {
+      fontSize: 14,
+      fontWeight: "700",
+      color: colors.textPrimary
+    },
+    footerContainer: {
+      flexDirection: "row",
+      alignItems: "flex-start",
+      gap: 8,
+      paddingHorizontal: 6,
+      marginTop: 8
+    },
+    footerNote: {
+      flex: 1,
+      fontSize: 12,
+      color: colors.textMuted,
+      lineHeight: 17
+    },
+    buttonDisabled: {
+      opacity: 0.5
+    },
+    buttonPressed: {
+      opacity: 0.78
+    }
+  });
+}

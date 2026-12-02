@@ -23,6 +23,8 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   AppState,
+  Dimensions,
+  LayoutChangeEvent,
   Linking,
   Platform,
   Pressable,
@@ -32,6 +34,15 @@ import {
   Text,
   View
 } from "react-native";
+import { AppIcon, AppIconName } from "./src/components/AppIcon";
+import {
+  AppWalkthroughModal,
+  createSpotlightTargetRegistry,
+  markWalkthroughSeen,
+  readWalkthroughSeenState,
+  shouldAutoOpenWalkthrough,
+  WalkthroughSeenState
+} from "./src/components/AppWalkthroughModal";
 import {
   ErrorNoticeModal,
   ErrorNoticePayload,
@@ -42,6 +53,7 @@ import {
   GooglePinRecoveryMode
 } from "./src/components/GooglePinRecoveryModal";
 import { RewardPerksDrawer } from "./src/components/RewardPerksDrawer";
+import { SkeletonBlock } from "./src/components/SkeletonBlock";
 import { StreakFlameHeader } from "./src/components/StreakFlameHeader";
 import { AnonymizedFeedScreen } from "./src/screens/AnonymizedFeedScreen";
 import { DashboardScreen } from "./src/screens/DashboardScreen";
@@ -156,6 +168,12 @@ import {
   getOrCreatePersistentWallet,
   importPersistentWallet
 } from "./src/storage/walletStorage";
+import {
+  ThemeContext,
+  ThemeTokens,
+  useTheme,
+  useThemeController
+} from "./src/theme";
 
 type ActiveTab = "checkin" | "dashboard" | "feed";
 
@@ -186,11 +204,11 @@ const INITIAL_CHEERS: Readonly<Record<string, number>> = {
 const TAB_ITEMS: ReadonlyArray<{
   readonly id: ActiveTab;
   readonly label: string;
-  readonly icon: string;
+  readonly icon: AppIconName;
 }> = [
-  { id: "checkin", label: "Check-In", icon: "⚡" },
-  { id: "dashboard", label: "Dashboard", icon: "📊" },
-  { id: "feed", label: "Feed", icon: "👥" }
+  { id: "checkin", label: "Check-In", icon: "zap" },
+  { id: "dashboard", label: "Dashboard", icon: "bar-chart-2" },
+  { id: "feed", label: "Feed", icon: "users" }
 ];
 
 function biometricsToUserProfile(bio: UserBiometrics): UserProfile {
@@ -1283,13 +1301,16 @@ export const VaultUnlockPendingView: React.FC<VaultUnlockPendingViewProps> = ({
   onRetryUnlock,
   onBackToSignIn
 }) => {
+  const { theme } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+
   return (
     <View
       testID="vault-unlock-pending-view"
       style={[styles.screenArea, styles.bootErrorContainer]}
     >
       <View style={styles.unlockWaitCard}>
-        <ActivityIndicator size="large" color="#38BDF8" />
+        <ActivityIndicator size="large" color={theme.colors.accent} />
         <Text style={styles.unlockWaitBadge}>ZERO-KNOWLEDGE VAULT SYNC</Text>
         <Text style={styles.unlockWaitTitle}>Unlocking Cross-Device Vault</Text>
         <Text style={styles.unlockWaitBody}>
@@ -1360,6 +1381,8 @@ export const VaultBootGate: React.FC<VaultBootGateProps> = ({
   onResetVault,
   initialConfirmReset = false
 }) => {
+  const { theme } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const [confirmReset, setConfirmReset] = useState<boolean>(initialConfirmReset);
 
   useEffect(() => {
@@ -1464,28 +1487,78 @@ export const VaultBootGate: React.FC<VaultBootGateProps> = ({
 
   return (
     <View
-      style={[
-        styles.phoneFrame,
-        { justifyContent: "center", alignItems: "center" }
-      ]}
+      testID="vault-boot-skeleton"
+      style={[styles.phoneFrame, styles.bootSkeletonFrame]}
     >
-      <ActivityIndicator size="large" color="#10B981" />
-      <Text
-        style={{
-          color: "#94A3B8",
-          marginTop: 14,
-          fontSize: 13,
-          fontWeight: "600"
-        }}
-      >
-        Securing Cryptographic Enclave...
-      </Text>
+      {/* Header silhouette */}
+      <View style={styles.bootSkeletonHeader}>
+        <SkeletonBlock width={112} height={28} borderRadius={theme.radii.pill} />
+        <View style={styles.bootSkeletonHeaderRight}>
+          <SkeletonBlock width={72} height={28} borderRadius={theme.radii.pill} />
+          <SkeletonBlock width={32} height={32} borderRadius={16} />
+        </View>
+      </View>
+
+      {/* Primary card silhouette */}
+      <View style={styles.bootSkeletonCard}>
+        <View style={styles.bootSkeletonHeroRow}>
+          <SkeletonBlock width={86} height={86} borderRadius={43} />
+          <View style={styles.bootSkeletonHeroCol}>
+            <SkeletonBlock width="68%" height={16} borderRadius={6} />
+            <SkeletonBlock width="90%" height={12} borderRadius={6} />
+            <View style={styles.bootSkeletonPillRow}>
+              <SkeletonBlock width={68} height={24} borderRadius={theme.radii.pill} />
+              <SkeletonBlock width={78} height={24} borderRadius={theme.radii.pill} />
+            </View>
+          </View>
+        </View>
+      </View>
+
+      {/* Secondary card silhouette */}
+      <View style={styles.bootSkeletonCard}>
+        <SkeletonBlock width="42%" height={13} borderRadius={6} />
+        <SkeletonBlock
+          width="100%"
+          height={44}
+          borderRadius={theme.radii.md}
+          style={styles.bootSkeletonRowGap}
+        />
+        <SkeletonBlock
+          width="84%"
+          height={12}
+          borderRadius={6}
+          style={styles.bootSkeletonRowGap}
+        />
+      </View>
+
+      {/* Enclave hydration status pill */}
+      <View style={styles.bootStatusPill}>
+        <ActivityIndicator size="small" color={theme.colors.accent} />
+        <Text style={styles.bootLoadingText}>
+          Securing Cryptographic Enclave...
+        </Text>
+      </View>
     </View>
   );
 };
 
 export default function App(): React.ReactElement {
+  const themeController = useThemeController();
+  const { theme } = themeController;
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const [activeTab, setActiveTab] = useState<ActiveTab>("checkin");
+  const [visitedTabs, setVisitedTabs] = useState<
+    Readonly<Record<ActiveTab, boolean>>
+  >({
+    checkin: true,
+    dashboard: false,
+    feed: false
+  });
+  useEffect(() => {
+    setVisitedTabs((prev) =>
+      prev[activeTab] ? prev : { ...prev, [activeTab]: true }
+    );
+  }, [activeTab]);
   const [hasCompletedOnboarding, setHasCompletedOnboarding] =
     useState<boolean>(false);
   const [userBiometrics, setUserBiometrics] = useState<UserBiometrics>(
@@ -1509,10 +1582,27 @@ export default function App(): React.ReactElement {
   const [lastLogTimestampMs, setLastLogTimestampMs] = useState<number | null>(
     null
   );
-  const [feedItems, setFeedItems] =
-    useState<readonly AnonymizedFeedRecord[]>(INITIAL_FEED_ITEMS);
-  const [cheerCounts, setCheerCounts] =
-    useState<Readonly<Record<string, number>>>(INITIAL_CHEERS);
+  const [feedItems, setFeedItems] = useState<readonly AnonymizedFeedRecord[]>(
+    () => (isSupabaseConfigured() ? [] : INITIAL_FEED_ITEMS)
+  );
+  const [cheerCounts, setCheerCounts] = useState<
+    Readonly<Record<string, number>>
+  >(() => (isSupabaseConfigured() ? {} : INITIAL_CHEERS));
+  const [isLoadingFeed, setIsLoadingFeed] = useState<boolean>(() =>
+    isSupabaseConfigured()
+  );
+  const [walkthroughSeenState, setWalkthroughSeenState] =
+    useState<WalkthroughSeenState>("hydrating");
+  const [isWalkthroughReplayOpen, setIsWalkthroughReplayOpen] =
+    useState<boolean>(false);
+  const walkthroughReturnTabRef = useRef<ActiveTab | null>(null);
+  const wasWalkthroughVisibleRef = useRef<boolean>(false);
+  const spotlightRegistry = useMemo(() => createSpotlightTargetRegistry(), []);
+  const [androidScreenMetrics, setAndroidScreenMetrics] = useState<{
+    readonly screenHeight?: number;
+    readonly windowHeight?: number;
+  }>(() => readAndroidScreenMetrics());
+  const [rootLayoutHeight, setRootLayoutHeight] = useState<number | null>(null);
   const [isPerksDrawerOpen, setIsPerksDrawerOpen] = useState<boolean>(false);
   const [errorNotice, setErrorNotice] = useState<ErrorNoticePayload | null>(
     null
@@ -1522,8 +1612,82 @@ export default function App(): React.ReactElement {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   useEffect(() => {
+    if (Platform.OS !== "android") {
+      return;
+    }
+    try {
+      if (
+        typeof Dimensions !== "object" ||
+        Dimensions === null ||
+        typeof Dimensions.addEventListener !== "function"
+      ) {
+        return;
+      }
+      const subscription = Dimensions.addEventListener("change", () => {
+        setAndroidScreenMetrics(readAndroidScreenMetrics());
+      });
+      return () => {
+        if (subscription && typeof subscription.remove === "function") {
+          subscription.remove();
+        }
+      };
+    } catch {
+      return undefined;
+    }
+  }, []);
+
+  const androidBottomInset = useMemo(
+    () =>
+      resolveBottomSafeAreaInset({
+        platformOs: Platform.OS,
+        screenHeight: androidScreenMetrics.screenHeight,
+        windowHeight: androidScreenMetrics.windowHeight,
+        statusBarCurrentHeight: readAndroidStatusBarHeight(),
+        rootLayoutHeight
+      }),
+    [
+      androidScreenMetrics.screenHeight,
+      androidScreenMetrics.windowHeight,
+      rootLayoutHeight
+    ]
+  );
+
+  const handleRootViewportLayout = (event: LayoutChangeEvent): void => {
+    if (Platform.OS !== "android") {
+      return;
+    }
+    const nextHeight = event?.nativeEvent?.layout?.height;
+    if (
+      typeof nextHeight === "number" &&
+      Number.isFinite(nextHeight) &&
+      nextHeight > 0
+    ) {
+      const rounded = Math.round(nextHeight);
+      setRootLayoutHeight((prev) => (prev === rounded ? prev : rounded));
+    }
+  };
+
+  useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 60_000);
     return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    let mounted = true;
+    void readWalkthroughSeenState()
+      .then((resolved) => {
+        if (mounted) {
+          setWalkthroughSeenState(resolved);
+        }
+      })
+      .catch(() => {
+        if (mounted) {
+          setWalkthroughSeenState("unavailable");
+        }
+      });
+    return () => {
+      mounted = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -1536,7 +1700,12 @@ export default function App(): React.ReactElement {
           setCheerCounts(res.cheerCounts);
         }
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        if (mounted) {
+          setIsLoadingFeed(false);
+        }
+      });
     return () => {
       mounted = false;
     };
@@ -1807,6 +1976,7 @@ export default function App(): React.ReactElement {
       setGooglePinError(null);
       setIsSubmittingGooglePin(false);
       setCurrentNonce(0n);
+      setVisitedTabs({ checkin: true, dashboard: false, feed: false });
       applyHydratedState(
         recovered,
         () => isAppMountedRef.current && authSessionEpochRef.current === resetEpoch
@@ -2476,6 +2646,9 @@ export default function App(): React.ReactElement {
     setLastClaimMode(null);
     setLastLogTimestampMs(null);
     setCheeredFeedIds({});
+    setIsWalkthroughReplayOpen(false);
+    walkthroughReturnTabRef.current = null;
+    setVisitedTabs({ checkin: false, dashboard: false, feed: false });
   };
 
   const handleSubmitGoogleRecoveryPin = async (pin: string): Promise<void> => {
@@ -2847,25 +3020,151 @@ export default function App(): React.ReactElement {
     return true;
   };
 
-  if (!wallet || initError !== null) {
-    return (
-      <SafeAreaView style={styles.viewport}>
-        <VaultBootGate
-          initError={initError}
-          isRetrying={isRetryingVault}
-          isResetting={isResettingVault}
-          onRetry={() => {
-            void handleRetryVaultBoot();
-          }}
-          onResetVault={() => {
-            void handleResetVaultAndRetry();
-          }}
-        />
-      </SafeAreaView>
-    );
-  }
+  const handleRefreshVaultAndBalances = async (): Promise<void> => {
+    const epoch = authSessionEpochRef.current;
+    const targetAddress = activeWalletAddress;
+    const currentSession = authSession;
+    const refreshNowMs = Date.now();
+    const todayKey = formatLocalCalendarDateKey(refreshNowMs);
 
-  const activeSigner = resolveRenderSigner(authSession, externalSigner, wallet);
+    const [
+      nonceRes,
+      dhtRes,
+      ethRes,
+      bioRes,
+      cycleRes,
+      logsRes,
+      proofMapRes
+    ] = await Promise.allSettled([
+      fetchOnChainNonce(targetAddress, currentNonce),
+      fetchTokenBalance(targetAddress, tokenBalanceDht),
+      fetchNativeEthBalance(targetAddress),
+      getUserBiometrics(),
+      getActivePlanCycle(),
+      getWeightLogs(),
+      getDailyProofSignedMap(),
+      rolloverStaleDailyEphemeralLogBuffer(todayKey)
+    ]);
+
+    if (!isAppMountedRef.current || authSessionEpochRef.current !== epoch) {
+      return;
+    }
+
+    setNowMs(refreshNowMs);
+
+    if (nonceRes.status === "fulfilled") {
+      setCurrentNonce(nonceRes.value);
+    }
+    if (dhtRes.status === "fulfilled") {
+      setTokenBalanceDht(dhtRes.value);
+    }
+    if (ethRes.status === "fulfilled") {
+      setNativeEthBalance(ethRes.value);
+    }
+
+    const refreshedBio =
+      bioRes.status === "fulfilled" && bioRes.value ? bioRes.value : null;
+    const refreshedCycle =
+      cycleRes.status === "fulfilled" && cycleRes.value ? cycleRes.value : null;
+    const refreshedLogs =
+      logsRes.status === "fulfilled" ? logsRes.value : null;
+    const refreshedProofMap =
+      proofMapRes.status === "fulfilled" ? proofMapRes.value : null;
+
+    if (refreshedBio) {
+      setUserBiometrics(refreshedBio);
+      setHasStoredBio(true);
+    }
+    if (refreshedCycle) {
+      setActiveCycle(refreshedCycle);
+    }
+    if (refreshedLogs) {
+      setWeightLogs(refreshedLogs);
+    }
+    if (refreshedProofMap) {
+      setProofSignedMap(refreshedProofMap);
+    }
+
+    if (refreshedCycle || refreshedProofMap) {
+      const derived = deriveLiveMetricsFromVault(
+        refreshedCycle ?? activeCycle,
+        refreshedProofMap ?? proofSignedMap,
+        refreshNowMs
+      );
+      setStreakCount(derived.streakCount);
+      setLastLogTimestampMs(derived.lastLogTimestampMs);
+    }
+
+    if (currentSession) {
+      const isEmbedded = isEmbeddedAuthMethod(currentSession.authMethod);
+      const scoped = await restoreOrHydrateScopedVaultOnSignIn({
+        session: currentSession,
+        walletAddress: targetAddress,
+        embeddedPrivateKey: isEmbedded ? (wallet?.privateKey ?? null) : null,
+        silentOnly: !isEmbedded
+      }).catch(() => null);
+      if (
+        scoped?.restoredFromCloud &&
+        isAppMountedRef.current &&
+        authSessionEpochRef.current === epoch
+      ) {
+        applyScopedVaultHydration(
+          currentSession,
+          targetAddress,
+          scoped,
+          false,
+          epoch
+        );
+      }
+    }
+  };
+
+  const handleRefreshFeed = async (): Promise<void> => {
+    const epoch = authSessionEpochRef.current;
+    const senderPseudonym = activeUserPseudonym;
+    const [feedRes, cheeredRes] = await Promise.allSettled([
+      fetchAnonymizedFeed(),
+      fetchCheeredFeedIdsForUser(senderPseudonym)
+    ]);
+
+    if (!isAppMountedRef.current || authSessionEpochRef.current !== epoch) {
+      return;
+    }
+
+    if (feedRes.status === "fulfilled") {
+      const res = feedRes.value;
+      if (res.mode === "live" || (res.items && res.items.length > 0)) {
+        setFeedItems(res.items);
+        setCheerCounts(res.cheerCounts);
+      }
+    }
+
+    if (cheeredRes.status === "fulfilled") {
+      setCheeredFeedIds(cheeredRes.value);
+    }
+  };
+
+  const renderStatusBar = (): React.ReactElement | null => {
+    try {
+      const StatusBarComponent = StatusBar;
+      if (
+        typeof StatusBarComponent !== "function" &&
+        typeof StatusBarComponent !== "object"
+      ) {
+        return null;
+      }
+      return (
+        <StatusBarComponent
+          barStyle={theme.statusBarStyle}
+          backgroundColor="transparent"
+          translucent={true}
+        />
+      );
+    } catch {
+      return null;
+    }
+  };
+
   const routeMode = resolveAuthenticatedRouteMode({
     authSession,
     hasCompletedOnboarding,
@@ -2873,9 +3172,100 @@ export default function App(): React.ReactElement {
     isUnlockingRemoteVault
   });
 
+  const hasBlockingModalOpen =
+    googlePinModalMode !== null || errorNotice !== null || isPerksDrawerOpen;
+  const isWalkthroughVisible =
+    Boolean(wallet) &&
+    initError === null &&
+    routeMode === "app" &&
+    !hasBlockingModalOpen &&
+    (isWalkthroughReplayOpen ||
+      shouldAutoOpenWalkthrough({
+        routeMode,
+        seenState: walkthroughSeenState,
+        hasBlockingModalOpen
+      }));
+
+  // Capture the origin tab when the 10-step cross-tab Spotlight Tour opens
+  // and start on Check-In (Step 1) without fighting cross-tab transitions
+  // while the tour steps through Dashboard (Steps 5-8) and Feed (Steps 9-10).
+  useEffect(() => {
+    if (isWalkthroughVisible && !wasWalkthroughVisibleRef.current) {
+      if (walkthroughReturnTabRef.current === null) {
+        walkthroughReturnTabRef.current = activeTab;
+      }
+      if (activeTab !== "checkin") {
+        setActiveTab("checkin");
+      }
+    }
+    wasWalkthroughVisibleRef.current = isWalkthroughVisible;
+  }, [isWalkthroughVisible, activeTab]);
+
+  if (!wallet || initError !== null) {
+    return (
+      <ThemeContext.Provider value={themeController}>
+        <SafeAreaView
+          onLayout={handleRootViewportLayout}
+          style={[
+            styles.viewport,
+            Platform.OS === "android" && androidBottomInset > 0
+              ? { paddingBottom: androidBottomInset }
+              : null
+          ]}
+        >
+          {renderStatusBar()}
+          <VaultBootGate
+            initError={initError}
+            isRetrying={isRetryingVault}
+            isResetting={isResettingVault}
+            onRetry={() => {
+              void handleRetryVaultBoot();
+            }}
+            onResetVault={() => {
+              void handleResetVaultAndRetry();
+            }}
+          />
+        </SafeAreaView>
+      </ThemeContext.Provider>
+    );
+  }
+
+  const activeSigner = resolveRenderSigner(authSession, externalSigner, wallet);
+
+  const handleOpenWalkthrough = (): void => {
+    walkthroughReturnTabRef.current = activeTab;
+    setActiveTab("checkin");
+    setIsWalkthroughReplayOpen(true);
+  };
+
+  const handleCompleteWalkthrough = (): void => {
+    const returnTab = walkthroughReturnTabRef.current;
+    walkthroughReturnTabRef.current = null;
+    setIsWalkthroughReplayOpen(false);
+    setWalkthroughSeenState("seen");
+    if (returnTab && returnTab !== activeTab) {
+      setActiveTab(returnTab);
+    }
+    void markWalkthroughSeen();
+  };
+
   return (
-    <SafeAreaView style={styles.viewport}>
-      <View style={styles.phoneFrame}>
+    <ThemeContext.Provider value={themeController}>
+      <View style={styles.fullScreenRoot}>
+        <SafeAreaView
+          onLayout={handleRootViewportLayout}
+          style={[
+            styles.viewport,
+            Platform.OS !== "web" && routeMode === "app"
+              ? styles.viewportHeaderSurface
+              : null,
+            Platform.OS === "android" && androidBottomInset > 0
+              ? { paddingBottom: androidBottomInset }
+              : null
+          ]}
+        >
+          {renderStatusBar()}
+          <View collapsable={false} style={styles.phoneFrame}>
         {routeMode === "login" ? (
           <LoginScreen
             onSignInWithGoogle={handleSignInWithGoogle}
@@ -2921,94 +3311,130 @@ export default function App(): React.ReactElement {
               isFatigueScaled={targetAssessment.isFatigueScaled}
               fitnessTier={targetAssessment.fitnessTier}
               onOpenPerksDrawer={() => setIsPerksDrawerOpen(true)}
+              spotlightRegistry={spotlightRegistry}
             />
 
-            {/* Screen Area */}
+            {/* Screen Area (keeps visited tabs mounted to prevent unmount churn, layout shifts & pedometer re-subscribes) */}
             <View style={styles.screenArea}>
-              {activeTab === "checkin" ? (
-                <MicroCheckInScreen
-                  userAddress={activeWalletAddress}
-                  verifyingContract={getRewardGateAddress() || DEMO_VERIFYING_CONTRACT}
-                  currentStreak={streakCount}
-                  currentNonce={currentNonce}
-                  signer={activeSigner}
-                  isExternalWallet={isExternalWalletSession}
-                  onOpenExternalWalletApp={() => {
-                    void openConnectedExternalWalletApp();
-                  }}
-                  onCancelExternalSigning={() => {
-                    cancelActiveExternalWalletRpc();
-                  }}
-                  userProfile={userProfile}
-                  dailyPlan={todayPlan}
-                  cycleId={activeCycle.id}
-                  isProofSigned={isTodayProofSigned}
-                  lastLogTimestampMs={lastLogTimestampMs}
-                  dailyStepGoal={governanceConfig.dailyStepGoal}
-                  inactivityThresholdHours={governanceConfig.inactivityThresholdHours}
-                  fatigueScalingMultiplier={governanceConfig.fatigueScalingMultiplier}
-                  currentDateKey={activeDateKey}
-                  onUpdateDailyPlan={handleUpdateDailyPlan}
-                  onDispatchSignedClaim={handleDispatchSignedClaim}
-                  onShareSignedProofToFeed={handleShareSignedProofToFeed}
-                  onError={(err) => {
-                    showErrorNotice(err, "Check-In Proof Failed");
-                  }}
-                  lastTxHash={lastTxHash}
-                  lastExplorerUrl={lastExplorerUrl}
-                  lastClaimMode={lastClaimMode}
-                />
-              ) : null}
-
-              {activeTab === "dashboard" ? (
-                <DashboardScreen
-                  userAddress={activeWalletAddress}
-                  embeddedWalletAddress={embeddedWalletAddress}
-                  nativeEthBalance={nativeEthBalance}
-                  boundWalletAddress={boundWalletAddress}
-                  isWalletMismatch={hasWalletMismatch}
-                  onExportPrivateKey={() =>
-                    exportWalletPrivateKey(undefined, activeWalletAccountId)
+              {activeTab === "checkin" || visitedTabs.checkin ? (
+                <View
+                  testID="tab-panel-checkin"
+                  style={
+                    activeTab === "checkin"
+                      ? styles.tabPanelVisible
+                      : styles.tabPanelHidden
                   }
-                  onImportPrivateKey={handleImportEmbeddedPrivateKey}
-                  streakCount={streakCount}
-                  tokenBalanceDht={tokenBalanceDht}
-                  lastProofHash={lastProofHash}
-                  lastTxHash={lastTxHash}
-                  lastExplorerUrl={lastExplorerUrl}
-                  lastClaimMode={lastClaimMode}
-                  targetAssessment={targetAssessment}
-                  activeCycle={activeCycle}
-                  todayPlan={todayPlan}
-                  weightLogs={weightLogs}
-                  adherencePct={adherencePct}
-                  currentTimestampMs={nowMs}
-                  proofSignedMap={proofSignedMap}
-                  governanceConfig={governanceConfig}
-                  authSession={authSession}
-                  onSignOut={handleSignOut}
-                  onUpdateGovernanceConfig={setGovernanceConfig}
-                  onLogWeightEntry={handleLogWeightEntry}
-                  onUpdatePlanCycle={handleApprovePlan}
-                  onOpenPerksDrawer={() => setIsPerksDrawerOpen(true)}
-                  onError={(err) => {
-                    showErrorNotice(err, "Dashboard Action Failed");
-                  }}
-                />
+                >
+                  <MicroCheckInScreen
+                    userAddress={activeWalletAddress}
+                    verifyingContract={getRewardGateAddress() || DEMO_VERIFYING_CONTRACT}
+                    currentStreak={streakCount}
+                    currentNonce={currentNonce}
+                    signer={activeSigner}
+                    isExternalWallet={isExternalWalletSession}
+                    onOpenExternalWalletApp={() => {
+                      void openConnectedExternalWalletApp();
+                    }}
+                    onCancelExternalSigning={() => {
+                      cancelActiveExternalWalletRpc();
+                    }}
+                    userProfile={userProfile}
+                    dailyPlan={todayPlan}
+                    cycleId={activeCycle.id}
+                    isProofSigned={isTodayProofSigned}
+                    lastLogTimestampMs={lastLogTimestampMs}
+                    dailyStepGoal={governanceConfig.dailyStepGoal}
+                    inactivityThresholdHours={governanceConfig.inactivityThresholdHours}
+                    fatigueScalingMultiplier={governanceConfig.fatigueScalingMultiplier}
+                    currentDateKey={activeDateKey}
+                    onUpdateDailyPlan={handleUpdateDailyPlan}
+                    onDispatchSignedClaim={handleDispatchSignedClaim}
+                    onShareSignedProofToFeed={handleShareSignedProofToFeed}
+                    onRefresh={handleRefreshVaultAndBalances}
+                    onError={(err) => {
+                      showErrorNotice(err, "Check-In Proof Failed");
+                    }}
+                    lastTxHash={lastTxHash}
+                    lastExplorerUrl={lastExplorerUrl}
+                    lastClaimMode={lastClaimMode}
+                    spotlightRegistry={spotlightRegistry}
+                  />
+                </View>
               ) : null}
 
-              {activeTab === "feed" ? (
-                <AnonymizedFeedScreen
-                  items={feedItems}
-                  cheerCountsByFeedId={cheerCounts}
-                  cheeredFeedIds={cheeredFeedIds}
-                  currentUserPseudonym={activeUserPseudonym}
-                  onCheer={handleCheer}
-                  onDeletePost={handleDeleteFeedPost}
-                  onError={(err) => {
-                    showErrorNotice(err, "Community Feed Action Failed");
-                  }}
-                />
+              {activeTab === "dashboard" || visitedTabs.dashboard ? (
+                <View
+                  testID="tab-panel-dashboard"
+                  style={
+                    activeTab === "dashboard"
+                      ? styles.tabPanelVisible
+                      : styles.tabPanelHidden
+                  }
+                >
+                  <DashboardScreen
+                    userAddress={activeWalletAddress}
+                    embeddedWalletAddress={embeddedWalletAddress}
+                    nativeEthBalance={nativeEthBalance}
+                    boundWalletAddress={boundWalletAddress}
+                    isWalletMismatch={hasWalletMismatch}
+                    onExportPrivateKey={() =>
+                      exportWalletPrivateKey(undefined, activeWalletAccountId)
+                    }
+                    onImportPrivateKey={handleImportEmbeddedPrivateKey}
+                    streakCount={streakCount}
+                    tokenBalanceDht={tokenBalanceDht}
+                    lastProofHash={lastProofHash}
+                    lastTxHash={lastTxHash}
+                    lastExplorerUrl={lastExplorerUrl}
+                    lastClaimMode={lastClaimMode}
+                    targetAssessment={targetAssessment}
+                    activeCycle={activeCycle}
+                    todayPlan={todayPlan}
+                    weightLogs={weightLogs}
+                    adherencePct={adherencePct}
+                    currentTimestampMs={nowMs}
+                    proofSignedMap={proofSignedMap}
+                    governanceConfig={governanceConfig}
+                    authSession={authSession}
+                    onSignOut={handleSignOut}
+                    onOpenWalkthrough={handleOpenWalkthrough}
+                    onUpdateGovernanceConfig={setGovernanceConfig}
+                    onLogWeightEntry={handleLogWeightEntry}
+                    onUpdatePlanCycle={handleApprovePlan}
+                    onOpenPerksDrawer={() => setIsPerksDrawerOpen(true)}
+                    onRefresh={handleRefreshVaultAndBalances}
+                    onError={(err) => {
+                      showErrorNotice(err, "Dashboard Action Failed");
+                    }}
+                    spotlightRegistry={spotlightRegistry}
+                  />
+                </View>
+              ) : null}
+
+              {activeTab === "feed" || visitedTabs.feed ? (
+                <View
+                  testID="tab-panel-feed"
+                  style={
+                    activeTab === "feed"
+                      ? styles.tabPanelVisible
+                      : styles.tabPanelHidden
+                  }
+                >
+                  <AnonymizedFeedScreen
+                    items={feedItems}
+                    cheerCountsByFeedId={cheerCounts}
+                    cheeredFeedIds={cheeredFeedIds}
+                    currentUserPseudonym={activeUserPseudonym}
+                    isLoading={isLoadingFeed}
+                    onCheer={handleCheer}
+                    onDeletePost={handleDeleteFeedPost}
+                    onRefresh={handleRefreshFeed}
+                    onError={(err) => {
+                      showErrorNotice(err, "Community Feed Action Failed");
+                    }}
+                    spotlightRegistry={spotlightRegistry}
+                  />
+                </View>
               ) : null}
             </View>
 
@@ -3017,30 +3443,42 @@ export default function App(): React.ReactElement {
               {TAB_ITEMS.map((tab) => {
                 const isActive = activeTab === tab.id;
                 return (
-                  <Pressable
+                  <View
                     key={tab.id}
-                    accessibilityRole="tab"
-                    accessibilityLabel={`${tab.label} Tab`}
-                    accessibilityState={{ selected: isActive }}
-                    style={({ pressed }) => [
-                      styles.tabButton,
-                      isActive ? styles.tabButtonActive : null,
-                      pressed ? styles.tabButtonPressed : null
-                    ]}
-                    onPress={() => {
-                      setActiveTab(tab.id);
-                    }}
+                    style={styles.tabButtonSlot}
                   >
-                    <Text style={styles.tabIcon}>{tab.icon}</Text>
-                    <Text
-                      style={[
-                        styles.tabLabel,
-                        isActive ? styles.tabLabelActive : null
+                    <Pressable
+                      accessibilityRole="tab"
+                      accessibilityLabel={`${tab.label} Tab`}
+                      accessibilityState={{ selected: isActive }}
+                      style={({ pressed }) => [
+                        styles.tabButton,
+                        isActive ? styles.tabButtonActive : null,
+                        pressed ? styles.tabButtonPressed : null
                       ]}
+                      onPress={() => {
+                        setActiveTab(tab.id);
+                      }}
                     >
-                      {tab.label}
-                    </Text>
-                  </Pressable>
+                      <AppIcon
+                        name={tab.icon}
+                        size={18}
+                        color={
+                          isActive
+                            ? theme.colors.accent
+                            : theme.colors.textMuted
+                        }
+                      />
+                      <Text
+                        style={[
+                          styles.tabLabel,
+                          isActive ? styles.tabLabelActive : null
+                        ]}
+                      >
+                        {tab.label}
+                      </Text>
+                    </Pressable>
+                  </View>
                 );
               })}
             </View>
@@ -3089,262 +3527,531 @@ export default function App(): React.ReactElement {
           onRetryAction={vaultUnlockRetryAvailable ? handleRetryVaultUnlock : undefined}
           retryActionLabel="Retry Unlock"
         />
+        </View>
+        </SafeAreaView>
+
+        {/* Post-Login Guided Spotlight Coach-Mark Tour (mounted at outermost full-screen root for edge-to-edge coverage) */}
+        {routeMode === "app" ? (
+          <AppWalkthroughModal
+            visible={isWalkthroughVisible}
+            onComplete={handleCompleteWalkthrough}
+            activeTab={activeTab}
+            onRequestTabChange={setActiveTab}
+            targetRegistry={spotlightRegistry}
+          />
+        ) : null}
       </View>
-    </SafeAreaView>
+    </ThemeContext.Provider>
   );
 }
 
-const ANDROID_STATUS_BAR_TOP_INSET =
-  Platform.OS === "android"
-    ? Math.max(
-        typeof StatusBar?.currentHeight === "number" &&
-          Number.isFinite(StatusBar.currentHeight)
-          ? StatusBar.currentHeight
-          : 0,
-        24
-      )
-    : 0;
-
-const styles = StyleSheet.create({
-  viewport: {
-    flex: 1,
-    width: "100%",
-    backgroundColor: "#020617",
-    alignItems: "center",
-    justifyContent: Platform.OS === "web" ? "center" : "flex-start",
-    paddingTop: Platform.OS === "web" ? 16 : ANDROID_STATUS_BAR_TOP_INSET,
-    paddingBottom: Platform.OS === "web" ? 16 : 0,
-    paddingHorizontal: Platform.OS === "web" ? 12 : 0
-  },
-  phoneFrame: {
-    flex: 1,
-    width: "100%",
-    maxWidth: 420,
-    maxHeight: Platform.OS === "web" ? 844 : undefined,
-    backgroundColor: "#0B0F17",
-    borderRadius: Platform.OS === "web" ? 28 : 0,
-    borderWidth: Platform.OS === "web" ? 1 : 0,
-    borderColor: "#1E293B",
-    overflow: "hidden"
-  },
-  screenArea: {
-    flex: 1,
-    backgroundColor: "#0B0F17"
-  },
-  tabBar: {
-    flexDirection: "row",
-    backgroundColor: "#0F172A",
-    borderTopWidth: 1,
-    borderTopColor: "#1E293B",
-    paddingVertical: 6,
-    paddingHorizontal: 8,
-    gap: 6
-  },
-  tabButton: {
-    flex: 1,
-    paddingVertical: 8,
-    borderRadius: 12,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: "transparent"
-  },
-  tabButtonActive: {
-    backgroundColor: "#161F30",
-    borderWidth: 1,
-    borderColor: "rgba(56, 189, 248, 0.3)"
-  },
-  tabButtonPressed: {
-    opacity: 0.8
-  },
-  tabIcon: {
-    fontSize: 16,
-    marginBottom: 2
-  },
-  tabLabel: {
-    fontSize: 12,
-    fontWeight: "600",
-    color: "#64748B"
-  },
-  tabLabelActive: {
-    color: "#38BDF8",
-    fontWeight: "700"
-  },
-  bootErrorContainer: {
-    justifyContent: "center",
-    alignItems: "center",
-    padding: 24
-  },
-  bootErrorBanner: {
-    width: "100%",
-    backgroundColor: "#1F1215",
-    borderWidth: 1,
-    borderColor: "#EF4444",
-    borderRadius: 16,
-    padding: 18
-  },
-  bootErrorTitle: {
-    fontSize: 16,
-    fontWeight: "800",
-    color: "#FCA5A5",
-    marginBottom: 8
-  },
-  bootErrorText: {
-    fontSize: 13,
-    color: "#FECACA",
-    lineHeight: 19,
-    marginBottom: 16
-  },
-  bootRetryPrimaryButton: {
-    backgroundColor: "#10B981",
-    borderRadius: 10,
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    alignItems: "center",
-    marginBottom: 10
-  },
-  bootRetryPrimaryButtonText: {
-    fontSize: 13,
-    fontWeight: "800",
-    color: "#052E16"
-  },
-  bootResetSecondaryButton: {
-    backgroundColor: "transparent",
-    borderWidth: 1,
-    borderColor: "#EF4444",
-    borderRadius: 10,
-    paddingVertical: 11,
-    paddingHorizontal: 16,
-    alignItems: "center"
-  },
-  bootResetSecondaryButtonText: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: "#FCA5A5"
-  },
-  bootConfirmBox: {
-    backgroundColor: "#2A1215",
-    borderWidth: 1,
-    borderColor: "#F87171",
-    borderRadius: 12,
-    padding: 12,
-    marginTop: 4
-  },
-  bootConfirmWarningText: {
-    fontSize: 12,
-    color: "#FECACA",
-    lineHeight: 17,
-    marginBottom: 10
-  },
-  bootConfirmBtnRow: {
-    flexDirection: "row",
-    gap: 8
-  },
-  bootConfirmResetButton: {
-    flex: 1,
-    backgroundColor: "#EF4444",
-    borderRadius: 10,
-    paddingVertical: 11,
-    paddingHorizontal: 12,
-    alignItems: "center"
-  },
-  bootCancelResetButton: {
-    paddingVertical: 11,
-    paddingHorizontal: 14,
-    borderRadius: 10,
-    backgroundColor: "#1E293B",
-    alignItems: "center"
-  },
-  bootCancelResetButtonText: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: "#E2E8F0"
-  },
-  bootRetryButtonDisabled: {
-    opacity: 0.6
-  },
-  bootRetryButtonText: {
-    fontSize: 13,
-    fontWeight: "800",
-    color: "#FFFFFF"
-  },
-  unlockWaitCard: {
-    width: "100%",
-    backgroundColor: "#0F172A",
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    borderRadius: 18,
-    padding: 22,
-    alignItems: "center"
-  },
-  unlockWaitBadge: {
-    marginTop: 14,
-    fontSize: 11,
-    fontWeight: "800",
-    letterSpacing: 1,
-    color: "#38BDF8"
-  },
-  unlockWaitTitle: {
-    marginTop: 6,
-    fontSize: 19,
-    fontWeight: "800",
-    color: "#F8FAFC",
-    textAlign: "center"
-  },
-  unlockWaitBody: {
-    marginTop: 8,
-    fontSize: 13,
-    lineHeight: 19,
-    color: "#94A3B8",
-    textAlign: "center"
-  },
-  unlockWaitAddress: {
-    marginTop: 12,
-    marginBottom: 18,
-    fontSize: 12,
-    fontFamily: "monospace",
-    color: "#34D399"
-  },
-  unlockPrimaryBtn: {
-    width: "100%",
-    backgroundColor: "#0284C7",
-    borderRadius: 10,
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    alignItems: "center",
-    marginBottom: 10
-  },
-  unlockPrimaryBtnText: {
-    fontSize: 13,
-    fontWeight: "800",
-    color: "#FFFFFF"
-  },
-  unlockSecondaryBtn: {
-    width: "100%",
-    backgroundColor: "#10B981",
-    borderRadius: 10,
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    alignItems: "center"
-  },
-  unlockSecondaryBtnText: {
-    fontSize: 13,
-    fontWeight: "800",
-    color: "#022C22"
-  },
-  unlockBackToSignInBtn: {
-    width: "100%",
-    borderWidth: 1,
-    borderColor: "#334155",
-    backgroundColor: "transparent",
-    borderRadius: 10,
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    alignItems: "center",
-    marginTop: 10
-  },
-  unlockBackToSignInBtnText: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: "#94A3B8"
+/**
+ * Resolves a single OS-adaptive top safe-area inset so Android, iOS, and Web
+ * never stack double status-bar padding:
+ * - Android (with translucent StatusBar): uses exact `StatusBar.currentHeight` (0 in headless/Vitest).
+ * - iOS: 0 here because `<SafeAreaView>` handles the top notch/Dynamic Island natively.
+ * - Web / headless: 0.
+ */
+export function resolveTopSafeAreaInset(
+  platformOs: string,
+  statusBarCurrentHeight?: number | null
+): number {
+  if (platformOs !== "android") {
+    return 0;
   }
-});
+  if (
+    typeof statusBarCurrentHeight === "number" &&
+    Number.isFinite(statusBarCurrentHeight) &&
+    statusBarCurrentHeight > 0
+  ) {
+    return statusBarCurrentHeight;
+  }
+  return 0;
+}
+
+function readAndroidStatusBarHeight(): number | undefined {
+  if (Platform.OS !== "android") {
+    return undefined;
+  }
+  try {
+    return typeof StatusBar?.currentHeight === "number"
+      ? StatusBar.currentHeight
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export interface AndroidBottomInsetParams {
+  readonly platformOs: string;
+  readonly screenHeight?: number | null;
+  readonly windowHeight?: number | null;
+  readonly statusBarCurrentHeight?: number | null;
+  readonly rootLayoutHeight?: number | null;
+}
+
+const ANDROID_SINGLE_NAV_BAR_CEILING_PX = 48;
+const ANDROID_MAX_NAV_BAR_HEIGHT_PX = 56;
+const ANDROID_MIN_GESTURE_BAR_PX = 16;
+const ANDROID_MIN_EDGE_TO_EDGE_BOTTOM_INSET_PX = 24;
+const ANDROID_EDGE_TO_EDGE_TOLERANCE_PX = 4;
+
+/**
+ * Resolves the Android bottom safe-area inset so the bottom tab bar never sits
+ * behind the Android gesture indicator or 3-button navigation bar (since
+ * `react-native`'s built-in `SafeAreaView` is a no-op on Android).
+ * - Non-Android (iOS / Web / headless): 0.
+ * - Android: derives the system navigation bar height from `screen - window`
+ *   (subtracting `statusBarCurrentHeight` when `screen - window` includes both
+ *   system bars) and subtracts any height Android already reserved outside the
+ *   root view (`screen - rootLayoutHeight`) so non-edge-to-edge devices never
+ *   receive double padding.
+ */
+export function resolveBottomSafeAreaInset(
+  params: AndroidBottomInsetParams
+): number {
+  if (params.platformOs !== "android") {
+    return 0;
+  }
+  const screenH =
+    typeof params.screenHeight === "number" &&
+    Number.isFinite(params.screenHeight) &&
+    params.screenHeight > 0
+      ? params.screenHeight
+      : 0;
+  const windowH =
+    typeof params.windowHeight === "number" &&
+    Number.isFinite(params.windowHeight) &&
+    params.windowHeight > 0
+      ? params.windowHeight
+      : 0;
+  if (screenH <= 0 || windowH <= 0) {
+    return 0;
+  }
+
+  const statusBarH =
+    typeof params.statusBarCurrentHeight === "number" &&
+    Number.isFinite(params.statusBarCurrentHeight) &&
+    params.statusBarCurrentHeight > 0
+      ? params.statusBarCurrentHeight
+      : 0;
+
+  const rawDiff = Math.max(0, screenH - windowH);
+  let navBarHeight = 0;
+  if (
+    rawDiff > ANDROID_SINGLE_NAV_BAR_CEILING_PX &&
+    statusBarH > 0 &&
+    rawDiff - statusBarH >= ANDROID_MIN_GESTURE_BAR_PX
+  ) {
+    navBarHeight = rawDiff - statusBarH;
+  } else if (rawDiff > 0) {
+    navBarHeight = rawDiff;
+  }
+  navBarHeight = Math.min(ANDROID_MAX_NAV_BAR_HEIGHT_PX, Math.round(navBarHeight));
+
+  const hasRootLayout =
+    typeof params.rootLayoutHeight === "number" &&
+    Number.isFinite(params.rootLayoutHeight) &&
+    params.rootLayoutHeight > 0;
+  if (!hasRootLayout) {
+    return navBarHeight;
+  }
+
+  const osReservedBelow = Math.max(
+    0,
+    Math.round(screenH - params.rootLayoutHeight!)
+  );
+  const isEdgeToEdge = osReservedBelow <= ANDROID_EDGE_TO_EDGE_TOLERANCE_PX;
+
+  if (navBarHeight > 0) {
+    const uncovered = Math.max(0, navBarHeight - osReservedBelow);
+    if (uncovered > 0) {
+      return Math.min(
+        ANDROID_MAX_NAV_BAR_HEIGHT_PX,
+        isEdgeToEdge
+          ? Math.max(ANDROID_MIN_EDGE_TO_EDGE_BOTTOM_INSET_PX, uncovered)
+          : uncovered
+      );
+    }
+    return 0;
+  }
+
+  return isEdgeToEdge ? ANDROID_MIN_EDGE_TO_EDGE_BOTTOM_INSET_PX : 0;
+}
+
+function readAndroidScreenMetrics(): {
+  readonly screenHeight?: number;
+  readonly windowHeight?: number;
+} {
+  if (Platform.OS !== "android") {
+    return {};
+  }
+  try {
+    if (
+      typeof Dimensions !== "object" ||
+      Dimensions === null ||
+      typeof Dimensions.get !== "function"
+    ) {
+      return {};
+    }
+    const screen = Dimensions.get("screen");
+    const win = Dimensions.get("window");
+    return {
+      screenHeight:
+        typeof screen?.height === "number" && Number.isFinite(screen.height)
+          ? screen.height
+          : undefined,
+      windowHeight:
+        typeof win?.height === "number" && Number.isFinite(win.height)
+          ? win.height
+          : undefined
+    };
+  } catch {
+    return {};
+  }
+}
+
+function createStyles(theme: ThemeTokens) {
+  const { colors, radii, shadows } = theme;
+  const androidTopInset = resolveTopSafeAreaInset(
+    Platform.OS,
+    readAndroidStatusBarHeight()
+  );
+  return StyleSheet.create({
+    fullScreenRoot: {
+      flex: 1,
+      width: "100%"
+    },
+    viewport: {
+      flex: 1,
+      width: "100%",
+      backgroundColor: Platform.OS === "web" ? colors.viewportBg : colors.bg,
+      alignItems: "center",
+      justifyContent: Platform.OS === "web" ? "center" : "flex-start",
+      paddingTop: Platform.OS === "web" ? 16 : androidTopInset,
+      paddingBottom: Platform.OS === "web" ? 16 : 0,
+      paddingHorizontal: Platform.OS === "web" ? 12 : 0
+    },
+    viewportHeaderSurface: {
+      backgroundColor: colors.surface
+    },
+    phoneFrame: {
+      flex: 1,
+      width: "100%",
+      maxWidth: Platform.OS === "web" ? 420 : undefined,
+      maxHeight: Platform.OS === "web" ? 844 : undefined,
+      backgroundColor: colors.bg,
+      borderRadius: Platform.OS === "web" ? 28 : 0,
+      borderWidth: Platform.OS === "web" ? 1 : 0,
+      borderColor: colors.border,
+      overflow: "hidden",
+      ...(Platform.OS === "web" ? shadows.elevated : {})
+    },
+    screenArea: {
+      flex: 1,
+      backgroundColor: colors.bg
+    },
+    tabPanelVisible: {
+      flex: 1
+    },
+    tabPanelHidden: {
+      display: "none"
+    },
+    tabBar: {
+      flexDirection: "row",
+      backgroundColor: colors.surface,
+      borderTopWidth: 1,
+      borderTopColor: colors.border,
+      paddingTop: 6,
+      paddingBottom: 8,
+      paddingHorizontal: 10,
+      gap: 6,
+      ...shadows.card
+    },
+    tabButtonSlot: {
+      flex: 1
+    },
+    tabButton: {
+      width: "100%",
+      minHeight: 50,
+      paddingVertical: 6,
+      borderRadius: radii.md,
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: "transparent",
+      gap: 3
+    },
+    tabButtonActive: {
+      backgroundColor: colors.accentSoft
+    },
+    tabButtonPressed: {
+      opacity: 0.78
+    },
+    tabLabel: {
+      fontSize: 11,
+      fontWeight: "600",
+      color: colors.textMuted
+    },
+    tabLabelActive: {
+      color: colors.accent,
+      fontWeight: "700"
+    },
+    bootSkeletonFrame: {
+      padding: 16,
+      justifyContent: "flex-start",
+      gap: 14
+    },
+    bootSkeletonHeader: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      paddingVertical: 6
+    },
+    bootSkeletonHeaderRight: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8
+    },
+    bootSkeletonCard: {
+      backgroundColor: colors.surface,
+      borderRadius: radii.lg,
+      borderWidth: 1,
+      borderColor: colors.border,
+      padding: 16,
+      ...shadows.card
+    },
+    bootSkeletonHeroRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 14
+    },
+    bootSkeletonHeroCol: {
+      flex: 1,
+      gap: 8
+    },
+    bootSkeletonPillRow: {
+      flexDirection: "row",
+      gap: 8,
+      marginTop: 4
+    },
+    bootSkeletonRowGap: {
+      marginTop: 10
+    },
+    bootStatusPill: {
+      flexDirection: "row",
+      alignItems: "center",
+      alignSelf: "center",
+      gap: 8,
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: radii.pill,
+      paddingHorizontal: 14,
+      paddingVertical: 8,
+      marginTop: 4
+    },
+    bootLoadingText: {
+      color: colors.textSecondary,
+      fontSize: 12,
+      fontWeight: "600"
+    },
+    bootErrorContainer: {
+      justifyContent: "center",
+      alignItems: "center",
+      padding: 24
+    },
+    bootErrorBanner: {
+      width: "100%",
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.danger,
+      borderRadius: radii.lg,
+      padding: 20,
+      ...shadows.card
+    },
+    bootErrorTitle: {
+      fontSize: 17,
+      fontWeight: "800",
+      color: colors.danger,
+      marginBottom: 8
+    },
+    bootErrorText: {
+      fontSize: 13,
+      color: colors.textSecondary,
+      lineHeight: 19,
+      marginBottom: 16
+    },
+    bootRetryPrimaryButton: {
+      backgroundColor: colors.accent,
+      borderRadius: radii.md,
+      minHeight: 44,
+      paddingVertical: 12,
+      paddingHorizontal: 16,
+      alignItems: "center",
+      justifyContent: "center",
+      marginBottom: 10
+    },
+    bootRetryPrimaryButtonText: {
+      fontSize: 13,
+      fontWeight: "700",
+      color: colors.accentText
+    },
+    bootResetSecondaryButton: {
+      backgroundColor: colors.dangerSoft,
+      borderWidth: 1,
+      borderColor: colors.danger,
+      borderRadius: radii.md,
+      minHeight: 44,
+      paddingVertical: 11,
+      paddingHorizontal: 16,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    bootResetSecondaryButtonText: {
+      fontSize: 13,
+      fontWeight: "700",
+      color: colors.danger
+    },
+    bootConfirmBox: {
+      backgroundColor: colors.dangerSoft,
+      borderWidth: 1,
+      borderColor: colors.danger,
+      borderRadius: radii.md,
+      padding: 14,
+      marginTop: 4
+    },
+    bootConfirmWarningText: {
+      fontSize: 12,
+      color: colors.danger,
+      lineHeight: 17,
+      marginBottom: 12
+    },
+    bootConfirmBtnRow: {
+      flexDirection: "row",
+      gap: 8
+    },
+    bootConfirmResetButton: {
+      flex: 1,
+      backgroundColor: colors.danger,
+      borderRadius: radii.md,
+      paddingVertical: 11,
+      paddingHorizontal: 12,
+      alignItems: "center"
+    },
+    bootCancelResetButton: {
+      paddingVertical: 11,
+      paddingHorizontal: 14,
+      borderRadius: radii.md,
+      backgroundColor: colors.surfaceMuted,
+      borderWidth: 1,
+      borderColor: colors.border,
+      alignItems: "center"
+    },
+    bootCancelResetButtonText: {
+      fontSize: 13,
+      fontWeight: "700",
+      color: colors.textPrimary
+    },
+    bootRetryButtonDisabled: {
+      opacity: 0.55
+    },
+    bootRetryButtonText: {
+      fontSize: 13,
+      fontWeight: "700",
+      color: "#FFFFFF"
+    },
+    unlockWaitCard: {
+      width: "100%",
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: radii.xl,
+      padding: 24,
+      alignItems: "center",
+      ...shadows.elevated
+    },
+    unlockWaitBadge: {
+      marginTop: 14,
+      fontSize: 11,
+      fontWeight: "700",
+      letterSpacing: 0.8,
+      color: colors.accent
+    },
+    unlockWaitTitle: {
+      marginTop: 6,
+      fontSize: 19,
+      fontWeight: "800",
+      color: colors.textPrimary,
+      textAlign: "center"
+    },
+    unlockWaitBody: {
+      marginTop: 8,
+      fontSize: 13,
+      lineHeight: 19,
+      color: colors.textSecondary,
+      textAlign: "center"
+    },
+    unlockWaitAddress: {
+      marginTop: 12,
+      marginBottom: 18,
+      fontSize: 12,
+      fontFamily: "monospace",
+      color: colors.success,
+      backgroundColor: colors.successSoft,
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: radii.sm
+    },
+    unlockPrimaryBtn: {
+      width: "100%",
+      backgroundColor: colors.accent,
+      borderRadius: radii.md,
+      minHeight: 46,
+      paddingVertical: 12,
+      paddingHorizontal: 16,
+      alignItems: "center",
+      justifyContent: "center",
+      marginBottom: 10
+    },
+    unlockPrimaryBtnText: {
+      fontSize: 14,
+      fontWeight: "700",
+      color: colors.accentText
+    },
+    unlockSecondaryBtn: {
+      width: "100%",
+      backgroundColor: colors.surfaceMuted,
+      borderWidth: 1,
+      borderColor: colors.borderStrong,
+      borderRadius: radii.md,
+      minHeight: 46,
+      paddingVertical: 12,
+      paddingHorizontal: 16,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    unlockSecondaryBtnText: {
+      fontSize: 14,
+      fontWeight: "700",
+      color: colors.textPrimary
+    },
+    unlockBackToSignInBtn: {
+      width: "100%",
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: "transparent",
+      borderRadius: radii.md,
+      minHeight: 44,
+      paddingVertical: 11,
+      paddingHorizontal: 16,
+      alignItems: "center",
+      justifyContent: "center",
+      marginTop: 10
+    },
+    unlockBackToSignInBtnText: {
+      fontSize: 13,
+      fontWeight: "600",
+      color: colors.textSecondary
+    }
+  });
+}

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   Modal,
   Pressable,
@@ -7,6 +7,8 @@ import {
   Text,
   View
 } from "react-native";
+import { ThemeTokens, useTheme } from "../theme";
+import { AppIcon, AppIconName } from "./AppIcon";
 
 export interface PerkItem {
   readonly id: string;
@@ -48,6 +50,12 @@ export const PERK_CATALOG: readonly PerkItem[] = [
   }
 ];
 
+function getPerkIconName(perkId: string): AppIconName {
+  if (perkId === "gym-pass") return "activity";
+  if (perkId === "supplement-voucher") return "gift";
+  return "globe";
+}
+
 export interface RewardPerksDrawerProps {
   readonly visible: boolean;
   readonly tokenBalanceDht: string;
@@ -61,6 +69,9 @@ export const RewardPerksDrawer: React.FC<RewardPerksDrawerProps> = ({
   onClose,
   onRedeemPerk
 }) => {
+  const { theme } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+
   const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
   const [redeemedCode, setRedeemedCode] = useState<string | null>(null);
 
@@ -77,7 +88,10 @@ export const RewardPerksDrawer: React.FC<RewardPerksDrawerProps> = ({
 
     const success = onRedeemPerk(perk.costDht, perk.title);
     if (success) {
-      const randomSuffix = Math.random().toString(36).substring(2, 8).toUpperCase();
+      const randomSuffix = Math.random()
+        .toString(36)
+        .substring(2, 8)
+        .toUpperCase();
       const code = `${perk.codePrefix}-${randomSuffix}`;
       setRedeemedCode(code);
       setFeedbackMessage(`Successfully redeemed ${perk.title}!`);
@@ -95,7 +109,7 @@ export const RewardPerksDrawer: React.FC<RewardPerksDrawerProps> = ({
         <View style={styles.drawerCard}>
           {/* Header */}
           <View style={styles.drawerHeader}>
-            <View>
+            <View style={styles.drawerTitleCol}>
               <Text style={styles.drawerTitle}>Reward Perks Vault</Text>
               <Text style={styles.drawerSubtitle}>
                 Redeem verified on-chain $DHT for real-world utilities
@@ -107,15 +121,16 @@ export const RewardPerksDrawer: React.FC<RewardPerksDrawerProps> = ({
               style={styles.closeButton}
               onPress={onClose}
             >
-              <Text style={styles.closeButtonText}>✕</Text>
+              <AppIcon name="x" size={16} color={theme.colors.textSecondary} />
             </Pressable>
           </View>
 
-          {/* Balance Pill */}
+          {/* Balance Bar */}
           <View style={styles.balanceBar}>
-            <Text style={styles.balanceLabel}>Available Balance:</Text>
+            <Text style={styles.balanceLabel}>Available Balance</Text>
             <View style={styles.balancePill}>
-              <Text style={styles.balanceValue}>💎 {tokenBalanceDht} DHT</Text>
+              <AppIcon name="award" size={13} color={theme.colors.accent} />
+              <Text style={styles.balanceValue}>{tokenBalanceDht} DHT</Text>
             </View>
           </View>
 
@@ -143,7 +158,13 @@ export const RewardPerksDrawer: React.FC<RewardPerksDrawerProps> = ({
               return (
                 <View key={perk.id} style={styles.perkCard}>
                   <View style={styles.perkHeader}>
-                    <Text style={styles.perkIcon}>{perk.icon}</Text>
+                    <View style={styles.perkIconBadge}>
+                      <AppIcon
+                        name={getPerkIconName(perk.id)}
+                        size={17}
+                        color={theme.colors.accent}
+                      />
+                    </View>
                     <View style={styles.perkInfo}>
                       <Text style={styles.perkCategory}>{perk.category}</Text>
                       <Text style={styles.perkTitle}>{perk.title}</Text>
@@ -160,7 +181,9 @@ export const RewardPerksDrawer: React.FC<RewardPerksDrawerProps> = ({
                     accessibilityLabel={`Redeem ${perk.title}`}
                     style={({ pressed }) => [
                       styles.redeemButton,
-                      canAfford ? styles.redeemButtonAffordable : styles.redeemButtonDisabled,
+                      canAfford
+                        ? styles.redeemButtonAffordable
+                        : styles.redeemButtonDisabled,
                       pressed && canAfford ? styles.buttonPressed : null
                     ]}
                     onPress={() => handleRedeem(perk)}
@@ -168,7 +191,9 @@ export const RewardPerksDrawer: React.FC<RewardPerksDrawerProps> = ({
                     <Text
                       style={[
                         styles.redeemButtonText,
-                        canAfford ? styles.redeemTextAffordable : styles.redeemTextDisabled
+                        canAfford
+                          ? styles.redeemTextAffordable
+                          : styles.redeemTextDisabled
                       ]}
                     >
                       {canAfford
@@ -186,196 +211,205 @@ export const RewardPerksDrawer: React.FC<RewardPerksDrawerProps> = ({
   );
 };
 
-const styles = StyleSheet.create({
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: "rgba(2, 6, 23, 0.75)",
-    justifyContent: "flex-end",
-    alignItems: "center"
-  },
-  drawerCard: {
-    width: "100%",
-    maxWidth: 420,
-    maxHeight: "85%",
-    backgroundColor: "#0B0F17",
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    padding: 20
-  },
-  drawerHeader: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "flex-start",
-    marginBottom: 16
-  },
-  drawerTitle: {
-    fontSize: 18,
-    fontWeight: "700",
-    color: "#F8FAFC"
-  },
-  drawerSubtitle: {
-    fontSize: 12,
-    color: "#94A3B8",
-    marginTop: 2
-  },
-  closeButton: {
-    backgroundColor: "#161F30",
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    alignItems: "center",
-    justifyContent: "center",
-    borderWidth: 1,
-    borderColor: "#1E293B"
-  },
-  closeButtonText: {
-    color: "#94A3B8",
-    fontSize: 14,
-    fontWeight: "700"
-  },
-  balanceBar: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    backgroundColor: "#161F30",
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 12,
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: "#1E293B"
-  },
-  balanceLabel: {
-    fontSize: 13,
-    color: "#94A3B8"
-  },
-  balancePill: {
-    backgroundColor: "#0F172A",
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: "#38BDF8"
-  },
-  balanceValue: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: "#38BDF8"
-  },
-  successBox: {
-    backgroundColor: "rgba(16, 185, 129, 0.15)",
-    borderColor: "rgba(16, 185, 129, 0.4)",
-    borderWidth: 1,
-    borderRadius: 10,
-    padding: 10,
-    marginBottom: 12
-  },
-  successText: {
-    color: "#34D399",
-    fontSize: 12,
-    fontWeight: "600"
-  },
-  voucherCode: {
-    color: "#F8FAFC",
-    fontSize: 13,
-    fontWeight: "800",
-    fontFamily: "monospace",
-    marginTop: 4
-  },
-  alertBox: {
-    backgroundColor: "rgba(245, 158, 11, 0.15)",
-    borderColor: "rgba(245, 158, 11, 0.4)",
-    borderWidth: 1,
-    borderRadius: 10,
-    padding: 10,
-    marginBottom: 12
-  },
-  alertText: {
-    color: "#FBBF24",
-    fontSize: 12,
-    fontWeight: "600"
-  },
-  perksList: {
-    maxHeight: 380
-  },
-  perksListContent: {
-    paddingBottom: 20,
-    gap: 12
-  },
-  perkCard: {
-    backgroundColor: "#161F30",
-    borderRadius: 14,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: "#1E293B"
-  },
-  perkHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    marginBottom: 8
-  },
-  perkIcon: {
-    fontSize: 24,
-    marginRight: 10
-  },
-  perkInfo: {
-    flex: 1
-  },
-  perkCategory: {
-    fontSize: 10,
-    color: "#94A3B8",
-    textTransform: "uppercase",
-    fontWeight: "700"
-  },
-  perkTitle: {
-    fontSize: 15,
-    fontWeight: "700",
-    color: "#F8FAFC"
-  },
-  costBadge: {
-    backgroundColor: "#0F172A",
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: "#38BDF8"
-  },
-  costText: {
-    color: "#38BDF8",
-    fontSize: 11,
-    fontWeight: "700"
-  },
-  perkDescription: {
-    fontSize: 12,
-    color: "#94A3B8",
-    marginBottom: 12,
-    lineHeight: 16
-  },
-  redeemButton: {
-    paddingVertical: 10,
-    borderRadius: 10,
-    alignItems: "center",
-    justifyContent: "center"
-  },
-  redeemButtonAffordable: {
-    backgroundColor: "#10B981"
-  },
-  redeemButtonDisabled: {
-    backgroundColor: "#1E293B"
-  },
-  buttonPressed: {
-    opacity: 0.8
-  },
-  redeemButtonText: {
-    fontSize: 13,
-    fontWeight: "700"
-  },
-  redeemTextAffordable: {
-    color: "#052E16"
-  },
-  redeemTextDisabled: {
-    color: "#64748B"
-  }
-});
+function createStyles(theme: ThemeTokens) {
+  const { colors, radii, shadows, typography } = theme;
+  return StyleSheet.create({
+    modalOverlay: {
+      flex: 1,
+      backgroundColor: colors.overlay,
+      justifyContent: "flex-end",
+      alignItems: "center"
+    },
+    drawerCard: {
+      width: "100%",
+      maxWidth: 420,
+      maxHeight: "85%",
+      backgroundColor: colors.surface,
+      borderTopLeftRadius: radii.xl,
+      borderTopRightRadius: radii.xl,
+      borderWidth: 1,
+      borderColor: colors.border,
+      padding: 20,
+      ...shadows.modal
+    },
+    drawerHeader: {
+      flexDirection: "row",
+      justifyContent: "space-between",
+      alignItems: "flex-start",
+      marginBottom: 16,
+      gap: 10
+    },
+    drawerTitleCol: {
+      flex: 1
+    },
+    drawerTitle: {
+      fontSize: 19,
+      fontWeight: "800",
+      color: colors.textPrimary,
+      letterSpacing: -0.3
+    },
+    drawerSubtitle: {
+      fontSize: 12,
+      color: colors.textSecondary,
+      marginTop: 2
+    },
+    closeButton: {
+      backgroundColor: colors.surfaceMuted,
+      width: 32,
+      height: 32,
+      borderRadius: 16,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    balanceBar: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      backgroundColor: colors.surfaceMuted,
+      paddingHorizontal: 14,
+      paddingVertical: 11,
+      borderRadius: radii.md,
+      marginBottom: 14
+    },
+    balanceLabel: {
+      fontSize: 13,
+      fontWeight: "600",
+      color: colors.textSecondary
+    },
+    balancePill: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 5,
+      backgroundColor: colors.accentSoft,
+      paddingHorizontal: 10,
+      paddingVertical: 4,
+      borderRadius: radii.pill
+    },
+    balanceValue: {
+      ...typography.tabularNums,
+      fontSize: 13,
+      fontWeight: "700",
+      color: colors.accent
+    },
+    successBox: {
+      backgroundColor: colors.successSoft,
+      borderRadius: radii.md,
+      padding: 12,
+      marginBottom: 12
+    },
+    successText: {
+      color: colors.success,
+      fontSize: 12,
+      fontWeight: "700"
+    },
+    voucherCode: {
+      color: colors.textPrimary,
+      fontSize: 13,
+      fontWeight: "800",
+      fontFamily: "monospace",
+      marginTop: 4
+    },
+    alertBox: {
+      backgroundColor: colors.warningSoft,
+      borderRadius: radii.md,
+      padding: 12,
+      marginBottom: 12
+    },
+    alertText: {
+      color: colors.warning,
+      fontSize: 12,
+      fontWeight: "600"
+    },
+    perksList: {
+      maxHeight: 380
+    },
+    perksListContent: {
+      paddingBottom: 20,
+      gap: 12
+    },
+    perkCard: {
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.lg,
+      padding: 14,
+      borderWidth: 1,
+      borderColor: colors.border
+    },
+    perkHeader: {
+      flexDirection: "row",
+      alignItems: "center",
+      marginBottom: 8
+    },
+    perkIconBadge: {
+      width: 36,
+      height: 36,
+      borderRadius: radii.md,
+      backgroundColor: colors.accentSoft,
+      alignItems: "center",
+      justifyContent: "center",
+      marginRight: 10
+    },
+    perkInfo: {
+      flex: 1
+    },
+    perkCategory: {
+      fontSize: 10,
+      color: colors.textMuted,
+      textTransform: "uppercase",
+      fontWeight: "700",
+      letterSpacing: 0.4
+    },
+    perkTitle: {
+      fontSize: 15,
+      fontWeight: "700",
+      color: colors.textPrimary
+    },
+    costBadge: {
+      backgroundColor: colors.surface,
+      paddingHorizontal: 9,
+      paddingVertical: 4,
+      borderRadius: radii.pill,
+      borderWidth: 1,
+      borderColor: colors.border
+    },
+    costText: {
+      ...typography.tabularNums,
+      color: colors.accent,
+      fontSize: 11,
+      fontWeight: "700"
+    },
+    perkDescription: {
+      fontSize: 12,
+      color: colors.textSecondary,
+      marginBottom: 12,
+      lineHeight: 17
+    },
+    redeemButton: {
+      minHeight: 42,
+      paddingVertical: 10,
+      borderRadius: radii.md,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    redeemButtonAffordable: {
+      backgroundColor: colors.accent
+    },
+    redeemButtonDisabled: {
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.border
+    },
+    buttonPressed: {
+      opacity: 0.8
+    },
+    redeemButtonText: {
+      fontSize: 13,
+      fontWeight: "700"
+    },
+    redeemTextAffordable: {
+      color: colors.accentText
+    },
+    redeemTextDisabled: {
+      color: colors.textMuted
+    }
+  });
+}

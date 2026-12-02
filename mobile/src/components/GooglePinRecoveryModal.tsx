@@ -1,5 +1,5 @@
 import { Address } from "@dehealth/shared";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Modal,
@@ -10,6 +10,8 @@ import {
   View
 } from "react-native";
 import { isValidRecoveryPin } from "../services/cryptoService";
+import { ThemeTokens, useTheme } from "../theme";
+import { AppIcon } from "./AppIcon";
 
 export type GooglePinRecoveryMode = "create" | "unlock";
 
@@ -36,6 +38,9 @@ export const GooglePinRecoveryModal: React.FC<GooglePinRecoveryModalProps> = ({
   onSignOut,
   onSkipCreate
 }) => {
+  const { theme } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+
   const [pin, setPin] = useState<string>("");
   const [confirmPin, setConfirmPin] = useState<string>("");
   const [localError, setLocalError] = useState<string | null>(null);
@@ -95,21 +100,30 @@ export const GooglePinRecoveryModal: React.FC<GooglePinRecoveryModalProps> = ({
     >
       <View testID="google-pin-recovery-modal" style={styles.backdrop}>
         <View style={styles.modalContainer}>
-          <Text style={styles.tag}>ZERO-KNOWLEDGE WALLET BACKUP</Text>
-          <Text style={styles.title}>
-            {isCreateMode
-              ? "Create 6-Digit Recovery PIN"
-              : "Enter 6-Digit Recovery PIN"}
-          </Text>
+          <View style={styles.headerRow}>
+            <View style={styles.iconWrap}>
+              <AppIcon name="lock" size={18} color={theme.colors.accent} />
+            </View>
+            <View style={styles.headerTextCol}>
+              <Text style={styles.tag}>ZERO-KNOWLEDGE WALLET BACKUP</Text>
+              <Text style={styles.title}>
+                {isCreateMode
+                  ? "Create 6-Digit Recovery PIN"
+                  : "Enter 6-Digit Recovery PIN"}
+              </Text>
+            </View>
+          </View>
 
           {googleDisplayLabel ? (
-            <Text style={styles.accountBadge}>{googleDisplayLabel}</Text>
+            <View style={styles.accountBadgePill}>
+              <Text style={styles.accountBadge}>{googleDisplayLabel}</Text>
+            </View>
           ) : null}
 
           <Text style={styles.description}>
             {isCreateMode
-              ? "This PIN encrypts your embedded wallet strictly on-device so you can unlock your cross-device wallet and encrypted health vault on any device."
-              : "Enter your 6-digit Recovery PIN to decrypt your cross-device embedded wallet and restore your encrypted health vault."}
+              ? "Your PIN encrypts your embedded wallet strictly on-device so you can restore your vault on any device."
+              : "Enter your 6-digit Recovery PIN to decrypt your cross-device embedded wallet and restore your health vault."}
           </Text>
 
           {!isCreateMode && walletAddress ? (
@@ -135,7 +149,7 @@ export const GooglePinRecoveryModal: React.FC<GooglePinRecoveryModalProps> = ({
               value={pin}
               onChangeText={handlePinChange}
               placeholder="••••••"
-              placeholderTextColor="#64748B"
+              placeholderTextColor={theme.colors.textMuted}
               maxLength={6}
               keyboardType="number-pad"
               secureTextEntry
@@ -152,7 +166,7 @@ export const GooglePinRecoveryModal: React.FC<GooglePinRecoveryModalProps> = ({
                 value={confirmPin}
                 onChangeText={handleConfirmPinChange}
                 placeholder="••••••"
-                placeholderTextColor="#64748B"
+                placeholderTextColor={theme.colors.textMuted}
                 maxLength={6}
                 keyboardType="number-pad"
                 secureTextEntry
@@ -176,7 +190,7 @@ export const GooglePinRecoveryModal: React.FC<GooglePinRecoveryModalProps> = ({
             onPress={handleSubmit}
           >
             {isSubmitting ? (
-              <ActivityIndicator size="small" color="#022C22" />
+              <ActivityIndicator size="small" color={theme.colors.accentText} />
             ) : (
               <Text style={styles.primaryBtnText}>
                 {isCreateMode ? "Save Recovery PIN" : "Unlock Vault"}
@@ -223,146 +237,179 @@ export const GooglePinRecoveryModal: React.FC<GooglePinRecoveryModalProps> = ({
   );
 };
 
-const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: "rgba(2, 6, 23, 0.9)",
-    justifyContent: "center",
-    alignItems: "center",
-    padding: 20
-  },
-  modalContainer: {
-    width: "100%",
-    maxWidth: 400,
-    backgroundColor: "#0F172A",
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: "#334155",
-    padding: 20
-  },
-  tag: {
-    fontSize: 10,
-    fontWeight: "800",
-    letterSpacing: 1,
-    color: "#38BDF8",
-    marginBottom: 4
-  },
-  title: {
-    fontSize: 19,
-    fontWeight: "800",
-    color: "#F8FAFC",
-    marginBottom: 8
-  },
-  accountBadge: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#34D399",
-    marginBottom: 8
-  },
-  description: {
-    fontSize: 13,
-    lineHeight: 19,
-    color: "#94A3B8",
-    marginBottom: 14
-  },
-  addressCard: {
-    backgroundColor: "#0A101D",
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    borderRadius: 10,
-    padding: 10,
-    marginBottom: 14
-  },
-  addressLabel: {
-    fontSize: 10,
-    fontWeight: "700",
-    color: "#94A3B8",
-    textTransform: "uppercase",
-    marginBottom: 4
-  },
-  walletAddressText: {
-    fontSize: 12,
-    fontFamily: "monospace",
-    color: "#38BDF8"
-  },
-  errorBox: {
-    backgroundColor: "#2A1215",
-    borderWidth: 1,
-    borderColor: "#7F1D1D",
-    borderRadius: 10,
-    padding: 10,
-    marginBottom: 12
-  },
-  errorText: {
-    fontSize: 12,
-    lineHeight: 17,
-    fontWeight: "600",
-    color: "#FCA5A5"
-  },
-  inputGroup: {
-    marginBottom: 12
-  },
-  inputLabel: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#CBD5E1",
-    marginBottom: 6
-  },
-  input: {
-    backgroundColor: "#020617",
-    borderWidth: 1,
-    borderColor: "#334155",
-    borderRadius: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
-    fontSize: 18,
-    fontWeight: "700",
-    letterSpacing: 6,
-    color: "#F8FAFC",
-    textAlign: "center"
-  },
-  primaryBtn: {
-    backgroundColor: "#10B981",
-    borderRadius: 10,
-    paddingVertical: 12,
-    alignItems: "center",
-    marginTop: 4,
-    marginBottom: 8
-  },
-  primaryBtnText: {
-    fontSize: 14,
-    fontWeight: "800",
-    color: "#022C22"
-  },
-  secondaryBtn: {
-    backgroundColor: "#1E293B",
-    borderRadius: 10,
-    paddingVertical: 11,
-    alignItems: "center",
-    marginBottom: 8
-  },
-  secondaryBtnText: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: "#CBD5E1"
-  },
-  backBtn: {
-    borderWidth: 1,
-    borderColor: "#334155",
-    backgroundColor: "transparent",
-    borderRadius: 10,
-    paddingVertical: 11,
-    alignItems: "center"
-  },
-  backBtnText: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: "#94A3B8"
-  },
-  btnPressed: {
-    opacity: 0.78
-  },
-  btnDisabled: {
-    opacity: 0.55
-  }
-});
+function createStyles(theme: ThemeTokens) {
+  const { colors, radii, shadows, typography } = theme;
+  return StyleSheet.create({
+    backdrop: {
+      flex: 1,
+      backgroundColor: colors.overlay,
+      justifyContent: "center",
+      alignItems: "center",
+      padding: 20
+    },
+    modalContainer: {
+      width: "100%",
+      maxWidth: 400,
+      backgroundColor: colors.surface,
+      borderRadius: radii.xl,
+      borderWidth: 1,
+      borderColor: colors.border,
+      padding: 20,
+      ...shadows.modal
+    },
+    headerRow: {
+      flexDirection: "row",
+      alignItems: "flex-start",
+      gap: 12,
+      marginBottom: 10
+    },
+    iconWrap: {
+      width: 36,
+      height: 36,
+      borderRadius: radii.md,
+      backgroundColor: colors.accentSoft,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    headerTextCol: {
+      flex: 1
+    },
+    tag: {
+      fontSize: 10,
+      fontWeight: "700",
+      letterSpacing: 0.7,
+      color: colors.accent,
+      marginBottom: 2
+    },
+    title: {
+      fontSize: 18,
+      fontWeight: "800",
+      color: colors.textPrimary,
+      letterSpacing: -0.2
+    },
+    accountBadgePill: {
+      alignSelf: "flex-start",
+      backgroundColor: colors.successSoft,
+      paddingHorizontal: 10,
+      paddingVertical: 4,
+      borderRadius: radii.pill,
+      marginBottom: 10
+    },
+    accountBadge: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.success
+    },
+    description: {
+      fontSize: 13,
+      lineHeight: 19,
+      color: colors.textSecondary,
+      marginBottom: 14
+    },
+    addressCard: {
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.md,
+      padding: 11,
+      marginBottom: 14
+    },
+    addressLabel: {
+      fontSize: 10,
+      fontWeight: "700",
+      color: colors.textMuted,
+      textTransform: "uppercase",
+      marginBottom: 3
+    },
+    walletAddressText: {
+      fontSize: 12,
+      fontFamily: "monospace",
+      color: colors.textPrimary
+    },
+    errorBox: {
+      backgroundColor: colors.dangerSoft,
+      borderRadius: radii.md,
+      padding: 10,
+      marginBottom: 12
+    },
+    errorText: {
+      fontSize: 12,
+      lineHeight: 17,
+      fontWeight: "600",
+      color: colors.danger
+    },
+    inputGroup: {
+      marginBottom: 12
+    },
+    inputLabel: {
+      fontSize: 12,
+      fontWeight: "600",
+      color: colors.textSecondary,
+      marginBottom: 6
+    },
+    input: {
+      ...typography.tabularNums,
+      backgroundColor: colors.surfaceMuted,
+      borderWidth: 1.5,
+      borderColor: colors.borderStrong,
+      borderRadius: radii.md,
+      paddingHorizontal: 14,
+      paddingVertical: 12,
+      fontSize: 20,
+      fontWeight: "800",
+      letterSpacing: 8,
+      color: colors.textPrimary,
+      textAlign: "center"
+    },
+    primaryBtn: {
+      backgroundColor: colors.accent,
+      borderRadius: radii.md,
+      minHeight: 46,
+      paddingVertical: 12,
+      alignItems: "center",
+      justifyContent: "center",
+      marginTop: 4,
+      marginBottom: 8
+    },
+    primaryBtnText: {
+      fontSize: 14,
+      fontWeight: "700",
+      color: colors.accentText
+    },
+    secondaryBtn: {
+      backgroundColor: colors.surfaceMuted,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: radii.md,
+      minHeight: 44,
+      paddingVertical: 11,
+      alignItems: "center",
+      justifyContent: "center",
+      marginBottom: 8
+    },
+    secondaryBtnText: {
+      fontSize: 13,
+      fontWeight: "700",
+      color: colors.textPrimary
+    },
+    backBtn: {
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: "transparent",
+      borderRadius: radii.md,
+      minHeight: 44,
+      paddingVertical: 11,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    backBtnText: {
+      fontSize: 13,
+      fontWeight: "600",
+      color: colors.textSecondary
+    },
+    btnPressed: {
+      opacity: 0.78
+    },
+    btnDisabled: {
+      opacity: 0.55
+    }
+  });
+}

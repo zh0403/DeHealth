@@ -44,7 +44,8 @@ import { L2ServiceMode } from "../services/l2ContractService";
 import {
   getTodayStepCount,
   isPedometerAvailable,
-  StepCountSource
+  StepCountSource,
+  subscribeHardwareStepCount
 } from "../services/sensorService";
 export type { StepCountSource } from "../services/sensorService";
 import {
@@ -72,6 +73,14 @@ import {
   DEFAULT_INACTIVITY_THRESHOLD_HOURS
 } from "../storage/governanceStorage";
 import { getVaultSecret } from "../storage/vaultKeyProvider";
+import { AppIcon } from "../components/AppIcon";
+import {
+  computeSpotlightScrollOffset,
+  SpotlightPrepareOptions,
+  SpotlightTargetRegistry
+} from "../components/AppWalkthroughModal";
+import { createThemedRefreshControl } from "../components/ThemedRefreshControl";
+import { ThemeTokens, useTheme } from "../theme";
 
 export interface HabitCardDefinition {
   readonly id: string;
@@ -755,11 +764,34 @@ export interface MicroCheckInScreenProps {
   readonly onShareSignedProofToFeed?: (
     payload: SignedWorkoutClaimPayload
   ) => Promise<void>;
+  readonly onRefresh?: () => Promise<void> | void;
   readonly onError?: (error: unknown) => void;
   readonly lastTxHash?: string | null;
   readonly lastExplorerUrl?: string | null;
   readonly lastClaimMode?: L2ServiceMode | null;
+  readonly spotlightRegistry?: SpotlightTargetRegistry | null;
 }
+
+function getPersistedHardwareStepsBaseline(
+  buffer: DailyEphemeralLogBuffer | null | undefined
+): number {
+  if (!buffer || buffer.stepLogs.length === 0) {
+    return 0;
+  }
+  let maxHardwareSteps = 0;
+  for (const entry of buffer.stepLogs) {
+    if (
+      entry.source === "hardware" &&
+      Number.isFinite(entry.steps) &&
+      entry.steps > maxHardwareSteps
+    ) {
+      maxHardwareSteps = Math.round(entry.steps);
+    }
+  }
+  return maxHardwareSteps;
+}
+
+const HARDWARE_STEP_PERSIST_DEBOUNCE_MS = 1200;
 
 export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
   userAddress,
@@ -789,13 +821,74 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
   onUpdateDailyPlan,
   onDispatchSignedClaim,
   onShareSignedProofToFeed,
+  onRefresh,
   onError,
   lastTxHash,
   lastExplorerUrl,
-  lastClaimMode = null
+  lastClaimMode = null,
+  spotlightRegistry = null
 }) => {
+  const { theme } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+
+  const scrollViewRef = useRef<ScrollView | null>(null);
+  const scrollViewportHeightRef = useRef<number>(540);
+  const quickActionsOffsetYRef = useRef<number>(0);
+  const quickActionsHeightRef = useRef<number>(48);
+  const proofGateOffsetYRef = useRef<number>(0);
+  const proofCtaLocalYRef = useRef<number>(0);
+  const proofCtaHeightRef = useRef<number>(48);
+
+  useEffect(() => {
+    if (!spotlightRegistry) {
+      return;
+    }
+    spotlightRegistry.registerPreparer(
+      "checkin-quick-actions",
+      (_targetId, options?: SpotlightPrepareOptions) => {
+        const targetY = computeSpotlightScrollOffset({
+          targetOffsetY: quickActionsOffsetYRef.current,
+          targetHeight: quickActionsHeightRef.current,
+          scrollViewportHeight: scrollViewportHeightRef.current,
+          preferredZone: options?.scrollZone ?? "upper",
+          minTooltipClearancePx: options?.minTooltipClearancePx
+        });
+        scrollViewRef.current?.scrollTo?.({ y: targetY, animated: true });
+      }
+    );
+    spotlightRegistry.registerPreparer(
+      "checkin-proof-cta",
+      (_targetId, options?: SpotlightPrepareOptions) => {
+        const targetY = computeSpotlightScrollOffset({
+          targetOffsetY:
+            proofGateOffsetYRef.current + proofCtaLocalYRef.current,
+          targetHeight: proofCtaHeightRef.current,
+          scrollViewportHeight: scrollViewportHeightRef.current,
+          preferredZone: options?.scrollZone ?? "lower",
+          minTooltipClearancePx: options?.minTooltipClearancePx
+        });
+        scrollViewRef.current?.scrollTo?.({ y: targetY, animated: true });
+      }
+    );
+    return () => {
+      spotlightRegistry.registerPreparer("checkin-quick-actions", null);
+      spotlightRegistry.registerPreparer("checkin-proof-cta", null);
+    };
+  }, [spotlightRegistry]);
+
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
+  const isMountedRef = useRef<boolean>(true);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const isRefreshingRef = useRef<boolean>(false);
+  const [pedometerRefreshNonce, setPedometerRefreshNonce] = useState<number>(0);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const effectiveDateKey =
     currentDateKey && currentDateKey.trim().length > 0
@@ -881,6 +974,9 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
   const [pedometerAvailable, setPedometerAvailable] = useState<boolean>(
     initialPedometerAvailable ?? initialStepSource === "hardware"
   );
+  const [isLiveHardwareWatcher, setIsLiveHardwareWatcher] =
+    useState<boolean>(false);
+  const isLiveHardwareWatcherRef = useRef<boolean>(false);
   const [todaySteps, setTodaySteps] = useState<number>(() => {
     if (
       typeof initialStepCount === "number" &&
@@ -922,50 +1018,323 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
   const [isUpdatingTask, setIsUpdatingTask] = useState<boolean>(false);
   const isUpdatingTaskRef = useRef<boolean>(false);
 
-  useEffect(() => {
+  const resolvedCycleId =
+    cycleId && cycleId.trim().length > 0 ? cycleId.trim() : "default_cycle";
+  const resolvedDayIndex = Math.max(0, localPlan.dayNumber - 1);
+  const proofSignedKey = makeDailyProofSignedKey(resolvedCycleId, resolvedDayIndex);
+  const [localProofSignedKeys, setLocalProofSignedKeys] = useState<
+    Readonly<Record<string, boolean>>
+  >({});
+  const isProofLocked = Boolean(
+    externalIsProofSigned || localProofSignedKeys[proofSignedKey]
+  );
+  const activeProofDayKey = `${proofSignedKey}@${effectiveDateKey}`;
+
+  const hardwareStepPurgeEpochRef = useRef<number>(0);
+  const purgedProofDayKeyRef = useRef<string | null>(null);
+  const isProofSignedForActiveDay =
+    isProofLocked || purgedProofDayKeyRef.current === activeProofDayKey;
+  const isProofSignedRef = useRef<boolean>(isProofSignedForActiveDay);
+  isProofSignedRef.current = isProofSignedForActiveDay;
+
+  const activeHardwareStepUnsubscribeRef = useRef<(() => void) | null>(null);
+  const hardwareStepPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+  const pendingHardwareStepPersistRef = useRef<{
+    readonly steps: number;
+    readonly dateKey: string;
+    readonly cycleId: string;
+    readonly dayNumber: number;
+    readonly purgeEpoch: number;
+  } | null>(null);
+  const hardwareStepPersistMetaRef = useRef<{
+    readonly dateKey: string;
+    readonly cycleId: string;
+    readonly dayNumber: number;
+  }>({
+    dateKey: effectiveDateKey,
+    cycleId: resolvedCycleId,
+    dayNumber: localPlan.dayNumber
+  });
+  hardwareStepPersistMetaRef.current = {
+    dateKey: effectiveDateKey,
+    cycleId: resolvedCycleId,
+    dayNumber: localPlan.dayNumber
+  };
+
+  const unsubscribeActiveHardwareStepWatcher = (
+    updateUiState: boolean
+  ): void => {
+    const unsub = activeHardwareStepUnsubscribeRef.current;
+    activeHardwareStepUnsubscribeRef.current = null;
+    isLiveHardwareWatcherRef.current = false;
+    if (updateUiState && isMountedRef.current) {
+      setIsLiveHardwareWatcher(false);
+    }
+    unsub?.();
+  };
+
+  const cancelPendingHardwareStepPersist = (): void => {
+    if (hardwareStepPersistTimerRef.current !== null) {
+      clearTimeout(hardwareStepPersistTimerRef.current);
+      hardwareStepPersistTimerRef.current = null;
+    }
+    pendingHardwareStepPersistRef.current = null;
+  };
+
+  const flushPendingHardwareStepPersist = (): void => {
+    if (hardwareStepPersistTimerRef.current !== null) {
+      clearTimeout(hardwareStepPersistTimerRef.current);
+      hardwareStepPersistTimerRef.current = null;
+    }
+    const pending = pendingHardwareStepPersistRef.current;
+    pendingHardwareStepPersistRef.current = null;
+    if (!pending || pending.steps < 0) {
+      return;
+    }
+    if (pending.purgeEpoch !== hardwareStepPurgeEpochRef.current) {
+      return;
+    }
     if (
-      initialPedometerAvailable !== undefined ||
-      initialStepCount !== undefined
+      isProofSignedRef.current &&
+      pending.dateKey === hardwareStepPersistMetaRef.current.dateKey
     ) {
       return;
     }
+    const writeEpoch = hardwareStepPurgeEpochRef.current;
+    const nowMs = Date.now();
+    void (async (): Promise<void> => {
+      try {
+        await recordEphemeralStepLog({
+          dateKey: pending.dateKey,
+          cycleId: pending.cycleId,
+          dayNumber: pending.dayNumber,
+          entry: {
+            id: `hw_step_${nowMs}`,
+            steps: pending.steps,
+            source: "hardware",
+            recordedAtMs: nowMs
+          }
+        });
+      } catch {
+        return;
+      }
+      if (hardwareStepPurgeEpochRef.current !== writeEpoch) {
+        try {
+          if (hardwareStepPersistMetaRef.current.dateKey === pending.dateKey) {
+            await purgeDailyEphemeralLogBuffer();
+          } else {
+            await rolloverStaleDailyEphemeralLogBuffer(
+              hardwareStepPersistMetaRef.current.dateKey
+            );
+          }
+        } catch {
+          // Non-fatal in preview environments
+        }
+      }
+    })();
+  };
+
+  const scheduleHardwareStepPersist = (
+    totalSteps: number,
+    metaSnapshot?: {
+      readonly dateKey: string;
+      readonly cycleId: string;
+      readonly dayNumber: number;
+    }
+  ): void => {
+    const targetMeta = metaSnapshot ?? hardwareStepPersistMetaRef.current;
+    if (
+      isProofSignedRef.current &&
+      targetMeta.dateKey === hardwareStepPersistMetaRef.current.dateKey
+    ) {
+      return;
+    }
+    pendingHardwareStepPersistRef.current = {
+      steps: totalSteps,
+      dateKey: targetMeta.dateKey,
+      cycleId: targetMeta.cycleId,
+      dayNumber: targetMeta.dayNumber,
+      purgeEpoch: hardwareStepPurgeEpochRef.current
+    };
+    if (hardwareStepPersistTimerRef.current !== null) {
+      return;
+    }
+    hardwareStepPersistTimerRef.current = setTimeout(() => {
+      hardwareStepPersistTimerRef.current = null;
+      flushPendingHardwareStepPersist();
+    }, HARDWARE_STEP_PERSIST_DEBOUNCE_MS);
+  };
+
+  useEffect(() => {
+    if (
+      initialPedometerAvailable !== undefined ||
+      initialStepCount !== undefined ||
+      isProofLocked
+    ) {
+      if (isProofLocked) {
+        isProofSignedRef.current = true;
+        cancelPendingHardwareStepPersist();
+        unsubscribeActiveHardwareStepWatcher(false);
+      }
+      return;
+    }
     let mounted = true;
+    let activeUnsubscribe: (() => void) | null = null;
+    const effectDateKey = effectiveDateKey;
+    const effectPurgeEpoch = hardwareStepPurgeEpochRef.current;
+
     const syncSteps = async (): Promise<void> => {
       setIsSyncingSteps(true);
       try {
         const available = await isPedometerAvailable();
         const reading = await getTodayStepCount(0);
-        if (!mounted) return;
-        setPedometerAvailable(available);
-        setTodaySteps((prev) =>
-          reading.source === "hardware" || prev === 0 ? reading.steps : prev
-        );
-        setStepSource((prev) =>
-          reading.source === "hardware" ? reading.source : prev
-        );
-        setManualStepsInput((prev) =>
-          reading.source === "hardware"
-            ? reading.steps > 0
-              ? String(reading.steps)
-              : ""
-            : prev === "0"
-              ? ""
-              : prev
-        );
+        if (
+          !mounted ||
+          isProofSignedRef.current ||
+          hardwareStepPurgeEpochRef.current !== effectPurgeEpoch
+        ) {
+          return;
+        }
+
+        let persistedHardwareBaseline =
+          getPersistedHardwareStepsBaseline(sameDayInitialBuffer);
+        if (
+          (reading.source === "hardware" || available) &&
+          initialEphemeralBuffer === undefined
+        ) {
+          const rollover = await rolloverStaleDailyEphemeralLogBuffer(
+            effectDateKey
+          ).catch(() => null);
+          if (
+            !mounted ||
+            isProofSignedRef.current ||
+            hardwareStepPurgeEpochRef.current !== effectPurgeEpoch
+          ) {
+            return;
+          }
+          if (rollover && !rollover.purged && rollover.activeBuffer) {
+            persistedHardwareBaseline = Math.max(
+              persistedHardwareBaseline,
+              getPersistedHardwareStepsBaseline(rollover.activeBuffer)
+            );
+          }
+        }
+
+        if (reading.source === "hardware") {
+          const resolvedSteps = Math.max(
+            reading.steps,
+            persistedHardwareBaseline
+          );
+          setPedometerAvailable(true);
+          isLiveHardwareWatcherRef.current = false;
+          setIsLiveHardwareWatcher(false);
+          setTodaySteps(resolvedSteps);
+          setStepSource("hardware");
+          setManualStepsInput(resolvedSteps > 0 ? String(resolvedSteps) : "");
+          return;
+        }
+
+        if (available) {
+          const liveHandle = await subscribeHardwareStepCount({
+            baselineHardwareSteps: persistedHardwareBaseline,
+            onStepUpdate: (totalSteps) => {
+              if (
+                !mounted ||
+                isProofSignedRef.current ||
+                hardwareStepPurgeEpochRef.current !== effectPurgeEpoch
+              ) {
+                return;
+              }
+              const snapshotMeta = {
+                dateKey: effectDateKey,
+                cycleId: hardwareStepPersistMetaRef.current.cycleId,
+                dayNumber: hardwareStepPersistMetaRef.current.dayNumber
+              };
+              setPedometerAvailable(true);
+              isLiveHardwareWatcherRef.current = true;
+              setIsLiveHardwareWatcher(true);
+              setStepSource("hardware");
+              setTodaySteps(totalSteps);
+              setManualStepsInput(totalSteps > 0 ? String(totalSteps) : "");
+              setEphemeralStepLogsCount((prev) => prev + 1);
+              scheduleHardwareStepPersist(totalSteps, snapshotMeta);
+            }
+          });
+          if (
+            !mounted ||
+            isProofSignedRef.current ||
+            hardwareStepPurgeEpochRef.current !== effectPurgeEpoch
+          ) {
+            liveHandle.unsubscribe();
+            return;
+          }
+          let unsubscribed = false;
+          const teardownWatcher = (): void => {
+            if (unsubscribed) {
+              return;
+            }
+            unsubscribed = true;
+            if (activeHardwareStepUnsubscribeRef.current === teardownWatcher) {
+              activeHardwareStepUnsubscribeRef.current = null;
+            }
+            isLiveHardwareWatcherRef.current = false;
+            liveHandle.unsubscribe();
+          };
+          activeUnsubscribe = teardownWatcher;
+          activeHardwareStepUnsubscribeRef.current = teardownWatcher;
+
+          if (liveHandle.source === "hardware") {
+            setPedometerAvailable(true);
+            isLiveHardwareWatcherRef.current = true;
+            setIsLiveHardwareWatcher(true);
+            setStepSource("hardware");
+            setTodaySteps((prev) => Math.max(prev, liveHandle.initialSteps));
+            setManualStepsInput((prev) =>
+              liveHandle.initialSteps > 0
+                ? String(liveHandle.initialSteps)
+                : prev === "0"
+                  ? ""
+                  : prev
+            );
+            return;
+          }
+        }
+
+        setPedometerAvailable(false);
+        isLiveHardwareWatcherRef.current = false;
+        setIsLiveHardwareWatcher(false);
+        setTodaySteps((prev) => (prev === 0 ? reading.steps : prev));
+        setManualStepsInput((prev) => (prev === "0" ? "" : prev));
       } catch (err: unknown) {
         if (!mounted) return;
         setPedometerAvailable(false);
+        isLiveHardwareWatcherRef.current = false;
+        setIsLiveHardwareWatcher(false);
         setStepSource("manual-fallback");
         onErrorRef.current?.(err);
       } finally {
-        setIsSyncingSteps(false);
+        if (mounted) {
+          setIsSyncingSteps(false);
+        }
       }
     };
     void syncSteps();
     return () => {
       mounted = false;
+      isLiveHardwareWatcherRef.current = false;
+      activeUnsubscribe?.();
+      activeUnsubscribe = null;
+      flushPendingHardwareStepPersist();
     };
-  }, [initialPedometerAvailable, initialStepCount]);
+  }, [
+    initialPedometerAvailable,
+    initialStepCount,
+    effectiveDateKey,
+    pedometerRefreshNonce,
+    isProofLocked
+  ]);
 
   useEffect(() => {
     if (initialEphemeralBuffer !== undefined) {
@@ -982,6 +1351,10 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
           setLoggedMeals([]);
           setEphemeralStepLogsCount(0);
           setHasAppliedManualSteps(false);
+          if (initialStepCount === undefined) {
+            setTodaySteps(0);
+            setManualStepsInput("");
+          }
           return;
         }
         if (res.activeBuffer) {
@@ -1117,17 +1490,6 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
   }, [todaySteps, dailyStepGoal]);
 
   const fatigueReductionPct = Math.round((1 - fatigueScalingMultiplier) * 100);
-
-  const resolvedCycleId =
-    cycleId && cycleId.trim().length > 0 ? cycleId.trim() : "default_cycle";
-  const resolvedDayIndex = Math.max(0, localPlan.dayNumber - 1);
-  const proofSignedKey = makeDailyProofSignedKey(resolvedCycleId, resolvedDayIndex);
-  const [localProofSignedKeys, setLocalProofSignedKeys] = useState<
-    Readonly<Record<string, boolean>>
-  >({});
-  const isProofLocked = Boolean(
-    externalIsProofSigned || localProofSignedKeys[proofSignedKey]
-  );
 
   const calorieProgressPct = useMemo<number>(() => {
     if (localPlan.targetCaloriesKcal <= 0) return 0;
@@ -1654,6 +2016,11 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
         return;
       }
 
+      hardwareStepPurgeEpochRef.current += 1;
+      purgedProofDayKeyRef.current = activeProofDayKey;
+      isProofSignedRef.current = true;
+      cancelPendingHardwareStepPersist();
+      unsubscribeActiveHardwareStepWatcher(true);
       try {
         await purgeDailyEphemeralLogBuffer();
       } catch {
@@ -1727,6 +2094,29 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
     });
   };
 
+  const handleRefresh = async (): Promise<void> => {
+    if (!onRefresh || isRefreshingRef.current || isRefreshing) {
+      return;
+    }
+    isRefreshingRef.current = true;
+    setIsRefreshing(true);
+    // Keep an already-active live hardware watcher attached across pull-to-refresh
+    // so Android does not tear down and re-subscribe TYPE_STEP_COUNTER.
+    if (!isLiveHardwareWatcherRef.current) {
+      setPedometerRefreshNonce((prev) => prev + 1);
+    }
+    try {
+      await Promise.resolve(onRefresh());
+    } catch (err: unknown) {
+      onErrorRef.current?.(err);
+    } finally {
+      isRefreshingRef.current = false;
+      if (isMountedRef.current) {
+        setIsRefreshing(false);
+      }
+    }
+  };
+
   const renderStepStatusBadge = (): React.ReactNode => (
     <View
       accessibilityLabel="Daily Step Counter Status"
@@ -1747,7 +2137,9 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
         {isSyncingSteps
           ? "Syncing steps..."
           : pedometerAvailable && stepSource === "hardware"
-            ? "Hardware Pedometer"
+            ? isLiveHardwareWatcher
+              ? "Live Hardware Pedometer"
+              : "Hardware Pedometer"
             : "Manual Step Fallback"}
       </Text>
     </View>
@@ -1774,29 +2166,285 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
 
   return (
     <ScrollView
+      ref={scrollViewRef}
       style={styles.container}
       contentContainerStyle={styles.scrollContent}
+      onLayout={(event) => {
+        const nextHeight = event?.nativeEvent?.layout?.height;
+        if (
+          typeof nextHeight === "number" &&
+          Number.isFinite(nextHeight) &&
+          nextHeight > 0
+        ) {
+          scrollViewportHeightRef.current = nextHeight;
+        }
+      }}
+      refreshControl={createThemedRefreshControl({
+        refreshing: isRefreshing,
+        onRefresh: onRefresh ? handleRefresh : undefined,
+        theme,
+        testID: "checkin-refresh-control"
+      })}
     >
+      {/* Editorial Hero Header */}
       <View style={styles.heroHeader}>
         <View style={styles.heroBadgeRow}>
-          <Text style={styles.dayBadge}>DAY {localPlan.dayNumber} OF 14</Text>
+          <View style={styles.dayBadgePill}>
+            <Text style={styles.dayBadge}>DAY {localPlan.dayNumber} OF 14</Text>
+          </View>
           {localPlan.isFatigueScaled ? (
-            <Text style={styles.fatiguePill}>
-              🛡️ Recovery Mode (-{fatigueReductionPct}% Volume)
-            </Text>
+            <View style={styles.fatiguePillWrap}>
+              <AppIcon name="shield" size={12} color={theme.colors.warning} />
+              <Text style={styles.fatiguePill}>
+                Recovery Mode (-{fatigueReductionPct}% Volume)
+              </Text>
+            </View>
           ) : (
-            <Text style={styles.sovereigntyPill}>🔒 100% On-Device Biometrics</Text>
+            <View style={styles.sovereigntyPillWrap}>
+              <AppIcon name="lock" size={12} color={theme.colors.success} />
+              <Text style={styles.sovereigntyPill}>On-Device Biometrics</Text>
+            </View>
           )}
         </View>
-        <Text style={styles.heading}>Daily Adaptive Check-In</Text>
+        <Text style={styles.heading}>Daily Check-In</Text>
         <Text style={styles.subtitle}>
-          Log portions with deterministic macro math and tick off your scheduled
-          workout sets. Only your 32-byte Keccak-256 digest leaves the phone.
+          Log meals, workouts, or steps to unlock your daily on-chain proof.
         </Text>
       </View>
 
-      {/* Segmented Mode Toggle */}
-      <View style={styles.modeToggleRow}>
+      {/* Editorial Daily Summary Card (preserves ephemeral-buffer-notice testID & strings) */}
+      <View testID="ephemeral-buffer-notice" style={styles.dailySummaryCard}>
+        <View style={styles.summaryMetricsGrid}>
+          <View style={styles.summaryMetricCell}>
+            <Text style={styles.summaryMetricValue}>
+              {localPlan.loggedCaloriesKcal}
+            </Text>
+            <Text style={styles.summaryMetricLabel}>
+              / {localPlan.targetCaloriesKcal} kcal
+            </Text>
+          </View>
+          <View style={styles.summaryMetricCell}>
+            <Text style={styles.summaryMetricValue}>
+              {quickMealItems.length + detailedFoodItems.length}
+            </Text>
+            <Text style={styles.summaryMetricLabel}>
+              {quickMealItems.length === 1 ? "1 meal" : `${quickMealItems.length} meals`}
+            </Text>
+          </View>
+          <View style={styles.summaryMetricCell}>
+            <Text style={styles.summaryMetricValue}>
+              {workoutStats.completedCount}/{workoutStats.totalCount}
+            </Text>
+            <Text style={styles.summaryMetricLabel}>exercises</Text>
+          </View>
+          <View style={styles.summaryMetricCell}>
+            <Text style={styles.summaryMetricValue}>
+              {todaySteps.toLocaleString()}
+            </Text>
+            <Text style={styles.summaryMetricLabel}>steps</Text>
+          </View>
+        </View>
+
+        <View style={styles.summaryBarsRow}>
+          <View style={styles.summaryBarCol}>
+            <View style={styles.summaryBarTrack}>
+              <View
+                style={[
+                  styles.summaryBarFillAccent,
+                  { width: `${calorieProgressPct}%` }
+                ]}
+              />
+            </View>
+            <Text style={styles.summaryBarCaption}>
+              Nutrition {calorieProgressPct}%
+            </Text>
+          </View>
+          <View style={styles.summaryBarCol}>
+            <View style={styles.summaryBarTrack}>
+              <View
+                style={[
+                  styles.summaryBarFillSuccess,
+                  { width: `${workoutStats.completionPct}%` }
+                ]}
+              />
+            </View>
+            <Text style={styles.summaryBarCaption}>
+              Workout {workoutStats.completionPct}%
+            </Text>
+          </View>
+        </View>
+
+        <Text style={styles.ephemeralNoticeCounts}>
+          {quickMealItems.length}{" "}
+          {quickMealItems.length === 1 ? "meal" : "meals"} •{" "}
+          {detailedFoodItems.length}{" "}
+          {detailedFoodItems.length === 1 ? "food item" : "food items"} •{" "}
+          {workoutStats.completedCount}/{workoutStats.totalCount} exercises •{" "}
+          {todaySteps.toLocaleString()} steps
+          {ephemeralStepLogsCount > 0
+            ? ` (${ephemeralStepLogsCount} step updates)`
+            : ""}
+        </Text>
+        <Text style={styles.ephemeralNoticeBody}>
+          Encrypted local buffer • Auto-purges after proof signing • 11:59 PM
+          daily settlement reminder.
+        </Text>
+      </View>
+
+      {/* Celebratory Completion Banner */}
+      {lastSignedPayload && completedHabit ? (
+        <View style={styles.celebrationCard}>
+          <View style={styles.celebrationTopRow}>
+            <View style={styles.ringClosedCircle}>
+              <AppIcon name="award" size={20} color={theme.colors.success} />
+            </View>
+            <View style={styles.celebrationTextCol}>
+              <Text style={styles.celebrationTitle}>
+                Daily Ring Closed! +10 $DHT
+              </Text>
+              <Text style={styles.celebrationSubtitle}>
+                {completedHabit.title} • Streak #{currentStreak}
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.proofSummaryBox}>
+            <Text style={styles.proofSummaryLabel}>
+              EIP-712 TELEMETRY DIGEST (KECCAK-256)
+            </Text>
+            <Text
+              style={styles.proofHashMono}
+              numberOfLines={1}
+              ellipsizeMode="middle"
+            >
+              {lastSignedPayload.proof.telemetryHash}
+            </Text>
+          </View>
+
+          <View style={styles.celebrationActionsRow}>
+            <Pressable
+              style={styles.l2MintButton}
+              onPress={handleSimulateL2Mint}
+            >
+              <Text style={styles.l2MintButtonText}>
+                Trigger L2 Reward Mint
+              </Text>
+            </Pressable>
+
+            <Pressable
+              style={styles.inspectProofButton}
+              onPress={() => {
+                setIsPayloadModalOpen(true);
+              }}
+            >
+              <Text style={styles.inspectProofButtonText}>Inspect Proof</Text>
+            </Pressable>
+          </View>
+
+          {onShareSignedProofToFeed ? (
+            <Pressable
+              testID="checkin-share-proof-btn"
+              accessibilityRole="button"
+              accessibilityLabel={
+                hasSharedCurrentProof
+                  ? "Shared to Community Feed"
+                  : "Share to Community Feed"
+              }
+              accessibilityState={{
+                disabled: hasSharedCurrentProof || isSharingToFeed
+              }}
+              disabled={hasSharedCurrentProof || isSharingToFeed}
+              style={[
+                styles.shareProofBtn,
+                hasSharedCurrentProof ? styles.shareProofBtnShared : null,
+                isSharingToFeed ? styles.buttonDisabled : null
+              ]}
+              onPress={() => {
+                void handleShareProofToFeed();
+              }}
+            >
+              <AppIcon
+                name={hasSharedCurrentProof ? "check" : "share-2"}
+                size={14}
+                color={
+                  hasSharedCurrentProof
+                    ? theme.colors.success
+                    : theme.colors.accent
+                }
+              />
+              <Text
+                style={[
+                  styles.shareProofBtnText,
+                  hasSharedCurrentProof ? styles.shareProofBtnTextShared : null
+                ]}
+              >
+                {hasSharedCurrentProof
+                  ? "✓ Shared to Community Feed"
+                  : isSharingToFeed
+                    ? "Sharing Milestone..."
+                    : "Share to Community Feed"}
+              </Text>
+            </Pressable>
+          ) : null}
+
+          {l2MintSimulation || lastTxHash ? (
+            <View style={styles.l2ReceiptBox}>
+              <Text style={styles.l2ReceiptTitle}>
+                ✓{" "}
+                {l2MintSimulation
+                  ? l2MintSimulation.status
+                  : lastClaimMode === "live"
+                    ? "Confirmed on Arbitrum Sepolia (10.0 $DHT Minted)"
+                    : "Simulated Local Mint (Demo Mode — Configure L2 .env for Live Arbitrum)"}
+              </Text>
+              <Text
+                style={styles.l2ReceiptMeta}
+                numberOfLines={1}
+                ellipsizeMode="middle"
+              >
+                Tx: {lastTxHash ?? l2MintSimulation?.txHash}
+              </Text>
+              {!l2MintSimulation &&
+              lastClaimMode === "live" &&
+              lastExplorerUrl ? (
+                <Pressable
+                  accessibilityRole="link"
+                  accessibilityLabel="View transaction on Arbiscan Sepolia"
+                  onPress={() => {
+                    void Linking.openURL(lastExplorerUrl).catch(() => undefined);
+                  }}
+                  style={{ marginTop: 6 }}
+                >
+                  <Text style={styles.l2ExplorerLink}>
+                    View on Arbiscan Sepolia ↗
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+
+      {/* Spotlight Anchor: Compact Segmented Mode Toggle Only (prevents tooltip overlap) */}
+      <View
+        collapsable={false}
+        ref={spotlightRegistry?.registerTarget("checkin-quick-actions")}
+        style={styles.modeToggleRow}
+        onLayout={(event) => {
+          const nextY = event?.nativeEvent?.layout?.y;
+          const nextHeight = event?.nativeEvent?.layout?.height;
+          if (typeof nextY === "number" && Number.isFinite(nextY)) {
+            quickActionsOffsetYRef.current = nextY;
+          }
+          if (
+            typeof nextHeight === "number" &&
+            Number.isFinite(nextHeight) &&
+            nextHeight > 0
+          ) {
+            quickActionsHeightRef.current = nextHeight;
+          }
+        }}
+      >
         <Pressable
           testID="checkin-mode-quick"
           accessibilityRole="tab"
@@ -1844,556 +2492,455 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
         </Pressable>
       </View>
 
-      {/* Privacy & 11:59 PM Settlement Notice Banner */}
-      <View testID="ephemeral-buffer-notice" style={styles.ephemeralNoticeBanner}>
-        <Text style={styles.ephemeralNoticeCounts}>
-          {quickMealItems.length}{" "}
-          {quickMealItems.length === 1 ? "meal" : "meals"} •{" "}
-          {detailedFoodItems.length}{" "}
-          {detailedFoodItems.length === 1 ? "food item" : "food items"} •{" "}
-          {workoutStats.completedCount}/{workoutStats.totalCount} exercises •{" "}
-          {todaySteps.toLocaleString()} steps
-          {ephemeralStepLogsCount > 0
-            ? ` (${ephemeralStepLogsCount} step updates)`
-            : ""}
-        </Text>
-        <Text style={styles.ephemeralNoticeBody}>
-          Encrypted local daily buffer • Auto-purges after proof signing • 11:59 PM
-          daily settlement reminder (unsigned logs from prior days auto-purge at
-          midnight rollover).
-        </Text>
-      </View>
-
-      {/* Celebratory Completion Banner */}
-      {lastSignedPayload && completedHabit ? (
-        <View style={styles.celebrationCard}>
-          <View style={styles.celebrationTopRow}>
-            <View style={styles.ringClosedCircle}>
-              <Text style={styles.ringClosedIcon}>🔥</Text>
-            </View>
-            <View style={styles.celebrationTextCol}>
-              <Text style={styles.celebrationTitle}>
-                Daily Ring Closed! +10 $DHT
-              </Text>
-              <Text style={styles.celebrationSubtitle}>
-                {completedHabit.title} • Streak #{currentStreak}
-              </Text>
-            </View>
-          </View>
-
-          <View style={styles.proofSummaryBox}>
-            <Text style={styles.proofSummaryLabel}>
-              EIP-712 TELEMETRY DIGEST (KECCAK-256)
-            </Text>
-            <Text
-              style={styles.proofHashMono}
-              numberOfLines={1}
-              ellipsizeMode="middle"
-            >
-              {lastSignedPayload.proof.telemetryHash}
-            </Text>
-          </View>
-
-          <View style={styles.celebrationActionsRow}>
-            <Pressable
-              style={styles.l2MintButton}
-              onPress={handleSimulateL2Mint}
-            >
-              <Text style={styles.l2MintButtonText}>
-                ⚡ Trigger L2 Reward Mint
-              </Text>
-            </Pressable>
-
-            <Pressable
-              style={styles.inspectProofButton}
-              onPress={() => {
-                setIsPayloadModalOpen(true);
-              }}
-            >
-              <Text style={styles.inspectProofButtonText}>
-                🔍 Inspect Proof
-              </Text>
-            </Pressable>
-          </View>
-
-          {onShareSignedProofToFeed ? (
-            <Pressable
-              testID="checkin-share-proof-btn"
-              accessibilityRole="button"
-              accessibilityLabel={
-                hasSharedCurrentProof
-                  ? "Shared to Community Feed"
-                  : "Share to Community Feed"
-              }
-              accessibilityState={{
-                disabled: hasSharedCurrentProof || isSharingToFeed
-              }}
-              disabled={hasSharedCurrentProof || isSharingToFeed}
-              style={[
-                styles.shareProofBtn,
-                hasSharedCurrentProof ? styles.shareProofBtnShared : null,
-                isSharingToFeed ? styles.buttonDisabled : null
-              ]}
-              onPress={() => {
-                void handleShareProofToFeed();
-              }}
-            >
-              <Text
-                style={[
-                  styles.shareProofBtnText,
-                  hasSharedCurrentProof ? styles.shareProofBtnTextShared : null
-                ]}
-              >
-                {hasSharedCurrentProof
-                  ? "✓ Shared to Community Feed"
-                  : isSharingToFeed
-                    ? "Sharing Milestone..."
-                    : "📢 Share to Community Feed"}
-              </Text>
-            </Pressable>
-          ) : null}
-
-          {l2MintSimulation || lastTxHash ? (
-            <View style={styles.l2ReceiptBox}>
-              <Text style={styles.l2ReceiptTitle}>
-                ✓{" "}
-                {l2MintSimulation
-                  ? l2MintSimulation.status
-                  : lastClaimMode === "live"
-                    ? "Confirmed on Arbitrum Sepolia (10.0 $DHT Minted)"
-                    : "Simulated Local Mint (Demo Mode — Configure L2 .env for Live Arbitrum)"}
-              </Text>
-              <Text
-                style={styles.l2ReceiptMeta}
-                numberOfLines={1}
-                ellipsizeMode="middle"
-              >
-                Tx: {lastTxHash ?? l2MintSimulation?.txHash}
-              </Text>
-              {!l2MintSimulation && lastClaimMode === "live" && lastExplorerUrl ? (
-                <Pressable
-                  accessibilityRole="link"
-                  accessibilityLabel="View transaction on Arbiscan Sepolia"
-                  onPress={() => {
-                    void Linking.openURL(lastExplorerUrl).catch(() => undefined);
-                  }}
-                  style={{ marginTop: 4 }}
-                >
-                  <Text style={styles.l2ExplorerLink}>
-                    View on Arbiscan Sepolia ↗
-                  </Text>
-                </Pressable>
-              ) : null}
-            </View>
-          ) : null}
-        </View>
-      ) : null}
-
       {checkInMode === "quick" ? (
         <View testID="quick-checkin-panel">
-          <Pressable
-            testID="quick-workout-done-btn"
-            accessibilityRole="button"
-            accessibilityLabel="Express Workout Done"
-            accessibilityState={{ disabled: isUpdatingTask }}
-            disabled={isUpdatingTask}
-            style={[
-              styles.quickActionCard,
-              workoutStats.allCompleted ? styles.quickActionCardCompleted : null,
-              isUpdatingTask ? styles.buttonDisabled : null
-            ]}
-            onPress={() => {
-              void handleQuickWorkoutDone();
-            }}
-          >
-            <View style={styles.quickActionTextCol}>
-              <Text style={styles.trackTag}>QUICK WORKOUT • 1-TAP</Text>
-              <Text style={styles.quickCardTitle}>🏋️ Express Workout Done</Text>
-              <Text style={styles.quickCardSub}>
-                {workoutStats.completedCount}/{workoutStats.totalCount} done
-                {localPlan.isFatigueScaled
-                  ? ` • -${fatigueReductionPct}% Fatigue Scaled`
-                  : ""}
-              </Text>
-            </View>
-            <Text style={styles.quickActionCta}>
-              {workoutStats.allCompleted ? "Done ✓" : "Mark Done →"}
-            </Text>
-          </Pressable>
-
-          <View style={styles.quickNutritionGroup}>
             <Pressable
-              testID="quick-nutrition-done-btn"
+              testID="quick-workout-done-btn"
               accessibilityRole="button"
-              accessibilityLabel="Express Nutrition Target Met"
+              accessibilityLabel="Express Workout Done"
               accessibilityState={{ disabled: isUpdatingTask }}
               disabled={isUpdatingTask}
               style={[
                 styles.quickActionCard,
-                quickMealItems.length > 0 ? styles.quickActionCardCompact : null,
-                localPlan.loggedCaloriesKcal > 0
-                  ? styles.quickActionCardCompleted
-                  : null,
+                workoutStats.allCompleted ? styles.quickActionCardCompleted : null,
                 isUpdatingTask ? styles.buttonDisabled : null
               ]}
               onPress={() => {
-                void handleQuickNutritionDone();
+                void handleQuickWorkoutDone();
               }}
             >
+              <View
+                style={[
+                  styles.quickIconBadge,
+                  workoutStats.allCompleted ? styles.quickIconBadgeDone : null
+                ]}
+              >
+                <AppIcon
+                  name={workoutStats.allCompleted ? "check" : "activity"}
+                  size={18}
+                  color={
+                    workoutStats.allCompleted
+                      ? theme.colors.success
+                      : theme.colors.accent
+                  }
+                />
+              </View>
               <View style={styles.quickActionTextCol}>
-                <Text style={styles.trackTag}>QUICK NUTRITION • MULTI-MEAL</Text>
-                <Text style={styles.quickCardTitle}>
-                  🥗 Quick Meal Log
-                </Text>
+                <Text style={styles.trackTag}>1-TAP WORKOUT</Text>
+                <Text style={styles.quickCardTitle}>Express Workout Done</Text>
                 <Text style={styles.quickCardSub}>
-                  {localPlan.loggedCaloriesKcal} / {localPlan.targetCaloriesKcal} kcal •{" "}
-                  {quickMealItems.length}{" "}
-                  {quickMealItems.length === 1 ? "meal" : "meals"} logged
+                  {workoutStats.completedCount}/{workoutStats.totalCount} done
+                  {localPlan.isFatigueScaled
+                    ? ` • -${fatigueReductionPct}% Fatigue Scaled`
+                    : ""}
                 </Text>
               </View>
-              <Text style={styles.quickActionCta}>
-                {quickMealItems.length === 0 ? "+ Log Meal →" : "+ Log Another Meal"}
+              <Text
+                style={[
+                  styles.quickActionCta,
+                  workoutStats.allCompleted ? styles.quickActionCtaDone : null
+                ]}
+              >
+                {workoutStats.allCompleted ? "Done ✓" : "Mark Done →"}
               </Text>
             </Pressable>
 
-            {quickMealItems.length > 0 ? (
+            <View style={styles.quickNutritionGroup}>
               <Pressable
-                testID="quick-nutrition-undo-btn"
+                testID="quick-nutrition-done-btn"
                 accessibilityRole="button"
-                accessibilityLabel="Undo Last Quick Meal"
+                accessibilityLabel="Express Nutrition Target Met"
                 accessibilityState={{ disabled: isUpdatingTask }}
                 disabled={isUpdatingTask}
                 style={[
-                  styles.quickUndoBtn,
+                  styles.quickActionCard,
+                  quickMealItems.length > 0 ? styles.quickActionCardCompact : null,
+                  localPlan.loggedCaloriesKcal > 0
+                    ? styles.quickActionCardCompleted
+                    : null,
                   isUpdatingTask ? styles.buttonDisabled : null
                 ]}
                 onPress={() => {
-                  void handleUndoLastQuickMeal();
+                  void handleQuickNutritionDone();
                 }}
               >
-                <Text style={styles.quickUndoBtnText}>
-                  ↩ Undo Meal #{quickMealItems.length} (-
-                  {Math.round(quickMealItems[0]!.caloriesKcal)} kcal)
+                <View
+                  style={[
+                    styles.quickIconBadge,
+                    localPlan.loggedCaloriesKcal > 0
+                      ? styles.quickIconBadgeDone
+                      : null
+                  ]}
+                >
+                  <AppIcon
+                    name={localPlan.loggedCaloriesKcal > 0 ? "check" : "plus"}
+                    size={18}
+                    color={
+                      localPlan.loggedCaloriesKcal > 0
+                        ? theme.colors.success
+                        : theme.colors.accent
+                    }
+                  />
+                </View>
+                <View style={styles.quickActionTextCol}>
+                  <Text style={styles.trackTag}>MULTI-MEAL LOG</Text>
+                  <Text style={styles.quickCardTitle}>Quick Meal Log</Text>
+                  <Text style={styles.quickCardSub}>
+                    {localPlan.loggedCaloriesKcal} / {localPlan.targetCaloriesKcal}{" "}
+                    kcal • {quickMealItems.length}{" "}
+                    {quickMealItems.length === 1 ? "meal" : "meals"} logged
+                  </Text>
+                </View>
+                <Text style={styles.quickActionCta}>
+                  {quickMealItems.length === 0 ? "+ Log Meal →" : "+ Log Another Meal"}
                 </Text>
               </Pressable>
-            ) : null}
-          </View>
 
-          <View testID="quick-step-goal-card" style={styles.trackCard}>
+              {quickMealItems.length > 0 ? (
+                <Pressable
+                  testID="quick-nutrition-undo-btn"
+                  accessibilityRole="button"
+                  accessibilityLabel="Undo Last Quick Meal"
+                  accessibilityState={{ disabled: isUpdatingTask }}
+                  disabled={isUpdatingTask}
+                  style={[
+                    styles.quickUndoBtn,
+                    isUpdatingTask ? styles.buttonDisabled : null
+                  ]}
+                  onPress={() => {
+                    void handleUndoLastQuickMeal();
+                  }}
+                >
+                  <Text style={styles.quickUndoBtnText}>
+                    Undo Meal #{quickMealItems.length} (-
+                    {Math.round(quickMealItems[0]!.caloriesKcal)} kcal)
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+
+            <View testID="quick-step-goal-card" style={styles.trackCard}>
+              <View style={styles.trackHeaderRow}>
+                <View style={styles.trackTitleCol}>
+                  <Text style={styles.trackTag}>STEP VERIFICATION</Text>
+                  <Text style={styles.quickCardTitle}>Daily Step Progress</Text>
+                </View>
+                {renderStepStatusBadge()}
+              </View>
+
+              <View style={styles.stepSummaryRow}>
+                <Text style={styles.stepCountText}>
+                  {todaySteps.toLocaleString()} / {dailyStepGoal.toLocaleString()}{" "}
+                  steps
+                </Text>
+                <Text style={styles.stepPctText}>{stepGoalProgressPct}%</Text>
+              </View>
+
+              <View style={styles.progressBarBg}>
+                <View
+                  style={[
+                    styles.progressBarFill,
+                    { width: `${stepGoalProgressPct}%` }
+                  ]}
+                />
+              </View>
+
+              {renderStepEligibilityNotice()}
+
+              {!isSyncingSteps &&
+              (!pedometerAvailable || stepSource === "manual-fallback") ? (
+                <View style={styles.manualProgressBadge}>
+                  <Text style={styles.manualProgressBadgeText}>
+                    Manual entry tracked for personal progress (hardware pedometer
+                    required for step-only proof unlock)
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+          </View>
+      ) : null}
+
+      {checkInMode === "detailed" ? (
+        <>
+          {/* TRACK 1: NUTRITION & CALORIE TARGET CARD */}
+          <View style={styles.trackCard}>
             <View style={styles.trackHeaderRow}>
-              <View>
-                <Text style={styles.trackTag}>STEP VERIFICATION</Text>
-                <Text style={styles.quickCardTitle}>
-                  👟 Hardware Step Goal Reached
+              <View style={styles.trackTitleCol}>
+                <Text style={styles.trackTag}>NUTRITION</Text>
+                <Text style={styles.trackTitle}>Calorie & Macro Calculator</Text>
+              </View>
+              <View style={styles.kcalBadge}>
+                <Text style={styles.kcalBadgeText}>
+                  {localPlan.loggedCaloriesKcal} / {localPlan.targetCaloriesKcal}{" "}
+                  kcal
                 </Text>
               </View>
-              {renderStepStatusBadge()}
             </View>
 
-            <View style={styles.stepSummaryRow}>
-              <Text style={styles.stepCountText}>
-                {todaySteps.toLocaleString()} / {dailyStepGoal.toLocaleString()} steps
-              </Text>
-              <Text style={styles.stepPctText}>{stepGoalProgressPct}%</Text>
-            </View>
-
+            {/* Calorie Progress Bar */}
             <View style={styles.progressBarBg}>
               <View
                 style={[
                   styles.progressBarFill,
-                  { width: `${stepGoalProgressPct}%` }
+                  { width: `${calorieProgressPct}%` }
                 ]}
               />
             </View>
 
-            {renderStepEligibilityNotice()}
-
-            {!pedometerAvailable || stepSource === "manual-fallback" ? (
-              <View style={styles.manualProgressBadge}>
-                <Text style={styles.manualProgressBadgeText}>
-                  Manual entry tracked for personal progress (hardware pedometer required for step-only proof unlock)
+            {/* Macro Summary Row */}
+            <View style={styles.macroSummaryRow}>
+              <View style={styles.macroPill}>
+                <Text style={styles.macroPillLabel}>
+                  Protein ({proteinProgressPct}%)
                 </Text>
+                <Text style={styles.macroPillValue}>
+                  {localPlan.loggedProteinGrams}g /{" "}
+                  {localPlan.targetProteinGrams}g
+                </Text>
+              </View>
+              <View style={styles.macroPill}>
+                <Text style={styles.macroPillLabel}>Carbs</Text>
+                <Text style={styles.macroPillValue}>
+                  {localPlan.loggedCarbsGrams}g / {localPlan.targetCarbsGrams}g
+                </Text>
+              </View>
+              <View style={styles.macroPill}>
+                <Text style={styles.macroPillLabel}>Fat</Text>
+                <Text style={styles.macroPillValue}>
+                  {localPlan.loggedFatGrams}g / {localPlan.targetFatGrams}g
+                </Text>
+              </View>
+            </View>
+
+            {/* Food Preset Selector */}
+            <Text style={styles.sectionSubLabel}>Food Preset</Text>
+            <View style={styles.presetChipGrid}>
+              {DUAL_TRACK_FOOD_PRESETS.map((preset) => {
+                const isSelected = preset.id === selectedPreset.id;
+                return (
+                  <Pressable
+                    key={preset.id}
+                    testID={`food-preset-chip-${preset.id}`}
+                    style={[
+                      styles.presetChip,
+                      isSelected ? styles.presetChipActive : null
+                    ]}
+                    onPress={() => {
+                      setSelectedPresetId(preset.id);
+                      setPortionQuantityInput(
+                        String(preset.unitSpec.defaultQuantity)
+                      );
+                    }}
+                  >
+                    <Text
+                      style={[
+                        styles.presetChipText,
+                        isSelected ? styles.presetChipTextActive : null
+                      ]}
+                    >
+                      {preset.name} ({preset.unitSpec.unit})
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            {/* Portion Unit Quick Buttons & Custom Input */}
+            <Text style={styles.sectionSubLabel}>
+              Portion Amount ({selectedPreset.unitSpec.pluralLabel}):
+            </Text>
+            <View style={styles.gramControlRow}>
+              <View style={styles.gramQuickRow}>
+                {selectedPreset.unitSpec.quickQuantities.map((qty) => {
+                  const isSelected = parsedQuantity === qty;
+                  return (
+                    <Pressable
+                      key={qty}
+                      testID={`portion-quick-btn-${qty}`}
+                      style={[
+                        styles.gramQuickBtn,
+                        isSelected ? styles.gramQuickBtnActive : null
+                      ]}
+                      onPress={() => {
+                        setPortionQuantityInput(String(qty));
+                      }}
+                    >
+                      <Text
+                        style={[
+                          styles.gramQuickBtnText,
+                          isSelected ? styles.gramQuickBtnTextActive : null
+                        ]}
+                      >
+                        {formatFoodQuantityLabel(qty, selectedPreset.unitSpec)}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              <TextInput
+                testID="portion-quantity-input"
+                style={styles.gramInput}
+                value={portionQuantityInput}
+                onChangeText={setPortionQuantityInput}
+                keyboardType="numeric"
+                placeholder={selectedPreset.unitSpec.pluralLabel}
+                placeholderTextColor={theme.colors.textMuted}
+                accessibilityLabel="Portion grams input"
+              />
+            </View>
+
+            {/* Live Portion Math Preview & Log Action */}
+            <View style={styles.portionPreviewRow}>
+              <View style={styles.portionPreviewTextCol}>
+                <Text style={styles.portionPreviewTitle}>
+                  {quantityLabel} {selectedPreset.name}
+                </Text>
+                <Text style={styles.portionPreviewMacros}>
+                  {Math.round(scaledPreview.caloriesKcal)} kcal •{" "}
+                  {scaledPreview.proteinGrams}g P • {scaledPreview.carbsGrams}g C
+                  • {scaledPreview.fatGrams}g F
+                </Text>
+              </View>
+
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Log Food Portion"
+                accessibilityState={{ disabled: isUpdatingTask }}
+                disabled={isUpdatingTask}
+                style={[
+                  styles.logFoodBtn,
+                  isUpdatingTask ? styles.buttonDisabled : null
+                ]}
+                onPress={() => {
+                  void handleLogFoodPortion();
+                }}
+              >
+                <Text style={styles.logFoodBtnText}>+ Log</Text>
+              </Pressable>
+            </View>
+
+            {detailedFoodItems.length > 0 ? (
+              <View style={styles.loggedMealsList}>
+                <Text style={styles.loggedMealsHeader}>
+                  Today&apos;s Logged Food Items ({detailedFoodItems.length})
+                </Text>
+                {detailedFoodItems.map((meal) => (
+                  <View key={meal.id} style={styles.loggedMealRow}>
+                    <View style={styles.loggedMealTextCol}>
+                      <Text style={styles.loggedMealName}>
+                        {meal.name} ({meal.quantityDisplay ?? `${meal.grams}g`})
+                      </Text>
+                      <Text style={styles.loggedMealMacros}>
+                        +{Math.round(meal.caloriesKcal)} kcal •{" "}
+                        {meal.proteinGrams}g P
+                      </Text>
+                    </View>
+                    <Pressable
+                      testID={`remove-food-item-${meal.id}`}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Remove ${meal.name}`}
+                      accessibilityState={{ disabled: isUpdatingTask }}
+                      disabled={isUpdatingTask}
+                      style={[
+                        styles.removeFoodBtn,
+                        isUpdatingTask ? styles.buttonDisabled : null
+                      ]}
+                      onPress={() => {
+                        void handleRemoveFoodEntry(meal.id);
+                      }}
+                    >
+                      <Text style={styles.removeFoodBtnText}>Remove</Text>
+                    </Pressable>
+                  </View>
+                ))}
               </View>
             ) : null}
           </View>
-        </View>
-      ) : (
-        <>
-          {/* ===================================================================== */}
-          {/* TRACK 1: NUTRITION & CALORIE TARGET CARD (QUICK FOOD & GRAM CALC)     */}
-          {/* ===================================================================== */}
+
+          {/* TRACK 2: SCHEDULED WORKOUT CHECKLIST CARD */}
           <View style={styles.trackCard}>
-        <View style={styles.trackHeaderRow}>
-          <View>
-            <Text style={styles.trackTag}>TRACK 1 • DETERMINISTIC NUTRITION</Text>
-            <Text style={styles.trackTitle}>🥗 Calorie & Macro Calculator</Text>
-          </View>
-          <View style={styles.kcalBadge}>
-            <Text style={styles.kcalBadgeText}>
-              {localPlan.loggedCaloriesKcal} / {localPlan.targetCaloriesKcal} kcal
-            </Text>
-          </View>
-        </View>
-
-        {/* Calorie Progress Bar */}
-        <View style={styles.progressBarBg}>
-          <View
-            style={[
-              styles.progressBarFill,
-              { width: `${calorieProgressPct}%` }
-            ]}
-          />
-        </View>
-
-        {/* Protein Progress Bar & Macro Summary Row */}
-        <View style={styles.macroSummaryRow}>
-          <View style={styles.macroPill}>
-            <Text style={styles.macroPillLabel}>Protein ({proteinProgressPct}%)</Text>
-            <Text style={styles.macroPillValue}>
-              {localPlan.loggedProteinGrams}g / {localPlan.targetProteinGrams}g
-            </Text>
-          </View>
-          <View style={styles.macroPill}>
-            <Text style={styles.macroPillLabel}>Carbs</Text>
-            <Text style={styles.macroPillValue}>
-              {localPlan.loggedCarbsGrams}g / {localPlan.targetCarbsGrams}g
-            </Text>
-          </View>
-          <View style={styles.macroPill}>
-            <Text style={styles.macroPillLabel}>Fat</Text>
-            <Text style={styles.macroPillValue}>
-              {localPlan.loggedFatGrams}g / {localPlan.targetFatGrams}g
-            </Text>
-          </View>
-        </View>
-
-        {/* Food Preset Selector */}
-        <Text style={styles.sectionSubLabel}>Select Food Preset:</Text>
-        <View style={styles.presetChipGrid}>
-          {DUAL_TRACK_FOOD_PRESETS.map((preset) => {
-            const isSelected = preset.id === selectedPreset.id;
-            return (
-              <Pressable
-                key={preset.id}
-                testID={`food-preset-chip-${preset.id}`}
-                style={[
-                  styles.presetChip,
-                  isSelected ? styles.presetChipActive : null
-                ]}
-                onPress={() => {
-                  setSelectedPresetId(preset.id);
-                  setPortionQuantityInput(String(preset.unitSpec.defaultQuantity));
-                }}
-              >
-                <Text
-                  style={[
-                    styles.presetChipText,
-                    isSelected ? styles.presetChipTextActive : null
-                  ]}
-                >
-                  {preset.name} ({preset.unitSpec.unit})
+            <View style={styles.trackHeaderRow}>
+              <View style={styles.trackTitleCol}>
+                <Text style={styles.trackTag}>TRAINING</Text>
+                <Text style={styles.trackTitle}>Workout Checklist</Text>
+              </View>
+              <View style={styles.workoutProgressBadge}>
+                <Text style={styles.workoutProgressBadgeText}>
+                  {workoutStats.completedCount}/{workoutStats.totalCount} (
+                  {workoutStats.completionPct}%)
                 </Text>
-              </Pressable>
-            );
-          })}
-        </View>
+              </View>
+            </View>
 
-        {/* Portion Unit Quick Buttons & Custom Input */}
-        <Text style={styles.sectionSubLabel}>
-          Portion Amount ({selectedPreset.unitSpec.pluralLabel}):
-        </Text>
-        <View style={styles.gramControlRow}>
-          <View style={styles.gramQuickRow}>
-            {selectedPreset.unitSpec.quickQuantities.map((qty) => {
-              const isSelected = parsedQuantity === qty;
+            {localPlan.exercises.map((exercise) => {
+              const detailText =
+                exercise.durationMinutes !== undefined
+                  ? `${exercise.sets} sets × ${exercise.durationMinutes} min`
+                  : `${exercise.sets} sets × ${exercise.reps ?? 10} reps`;
+
               return (
                 <Pressable
-                  key={qty}
-                  testID={`portion-quick-btn-${qty}`}
+                  key={exercise.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Toggle Exercise ${exercise.name}`}
+                  accessibilityState={{ disabled: isUpdatingTask }}
+                  disabled={isUpdatingTask}
                   style={[
-                    styles.gramQuickBtn,
-                    isSelected ? styles.gramQuickBtnActive : null
+                    styles.exerciseRow,
+                    exercise.completed ? styles.exerciseRowCompleted : null,
+                    isUpdatingTask ? styles.buttonDisabled : null
                   ]}
                   onPress={() => {
-                    setPortionQuantityInput(String(qty));
+                    void handleToggleExercise(exercise.id);
                   }}
                 >
-                  <Text
+                  <View
                     style={[
-                      styles.gramQuickBtnText,
-                      isSelected ? styles.gramQuickBtnTextActive : null
+                      styles.checkbox,
+                      exercise.completed ? styles.checkboxChecked : null
                     ]}
                   >
-                    {formatFoodQuantityLabel(qty, selectedPreset.unitSpec)}
-                  </Text>
+                    <Text style={styles.checkboxMark}>
+                      {exercise.completed ? "✓" : ""}
+                    </Text>
+                  </View>
+
+                  <View style={styles.exerciseInfoCol}>
+                    <Text
+                      style={[
+                        styles.exerciseName,
+                        exercise.completed ? styles.exerciseNameCompleted : null
+                      ]}
+                    >
+                      {exercise.name}
+                    </Text>
+                    <Text style={styles.exerciseMeta}>
+                      {exercise.category} • {detailText}
+                      {exercise.scaledForFatigue
+                        ? ` • -${fatigueReductionPct}% Fatigue Scaled`
+                        : ""}
+                    </Text>
+                  </View>
                 </Pressable>
               );
             })}
           </View>
 
-          <TextInput
-            testID="portion-quantity-input"
-            style={styles.gramInput}
-            value={portionQuantityInput}
-            onChangeText={setPortionQuantityInput}
-            keyboardType="numeric"
-            placeholder={selectedPreset.unitSpec.pluralLabel}
-            placeholderTextColor="#64748B"
-            accessibilityLabel="Portion grams input"
-          />
-        </View>
-
-        {/* Live Portion Math Preview & Log Action */}
-        <View style={styles.portionPreviewRow}>
-          <View style={styles.portionPreviewTextCol}>
-            <Text style={styles.portionPreviewTitle}>
-              {quantityLabel} {selectedPreset.name}
-            </Text>
-            <Text style={styles.portionPreviewMacros}>
-              {Math.round(scaledPreview.caloriesKcal)} kcal • {scaledPreview.proteinGrams}g P •{" "}
-              {scaledPreview.carbsGrams}g C • {scaledPreview.fatGrams}g F
-            </Text>
-          </View>
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Log Food Portion"
-            accessibilityState={{ disabled: isUpdatingTask }}
-            disabled={isUpdatingTask}
-            style={[
-              styles.logFoodBtn,
-              isUpdatingTask ? styles.buttonDisabled : null
-            ]}
-            onPress={() => {
-              void handleLogFoodPortion();
-            }}
-          >
-            <Text style={styles.logFoodBtnText}>+ Log Portion</Text>
-          </Pressable>
-        </View>
-
-        {detailedFoodItems.length > 0 ? (
-          <View style={styles.loggedMealsList}>
-            <Text style={styles.loggedMealsHeader}>
-              Today&apos;s Logged Food Items ({detailedFoodItems.length})
-            </Text>
-            {detailedFoodItems.map((meal) => (
-              <View key={meal.id} style={styles.loggedMealRow}>
-                <View style={styles.loggedMealTextCol}>
-                  <Text style={styles.loggedMealName}>
-                    {meal.name} ({meal.quantityDisplay ?? `${meal.grams}g`})
-                  </Text>
-                  <Text style={styles.loggedMealMacros}>
-                    +{Math.round(meal.caloriesKcal)} kcal • {meal.proteinGrams}g P
-                  </Text>
-                </View>
-                <Pressable
-                  testID={`remove-food-item-${meal.id}`}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Remove ${meal.name}`}
-                  accessibilityState={{ disabled: isUpdatingTask }}
-                  disabled={isUpdatingTask}
-                  style={[
-                    styles.removeFoodBtn,
-                    isUpdatingTask ? styles.buttonDisabled : null
-                  ]}
-                  onPress={() => {
-                    void handleRemoveFoodEntry(meal.id);
-                  }}
-                >
-                  <Text style={styles.removeFoodBtnText}>Remove</Text>
-                </Pressable>
-              </View>
-            ))}
-          </View>
-        ) : null}
-      </View>
-
-      {/* ===================================================================== */}
-      {/* TRACK 2: SCHEDULED WORKOUT CHECKLIST CARD                             */}
-      {/* ===================================================================== */}
-      <View style={styles.trackCard}>
-        <View style={styles.trackHeaderRow}>
-          <View>
-            <Text style={styles.trackTag}>TRACK 2 • SCHEDULED TRAINING</Text>
-            <Text style={styles.trackTitle}>🏋️ Workout Checklist</Text>
-          </View>
-          <View style={styles.workoutProgressBadge}>
-            <Text style={styles.workoutProgressBadgeText}>
-              {workoutStats.completedCount}/{workoutStats.totalCount} Done ({workoutStats.completionPct}%)
-            </Text>
-          </View>
-        </View>
-
-        {localPlan.exercises.map((exercise) => {
-          const detailText =
-            exercise.durationMinutes !== undefined
-              ? `${exercise.sets} sets × ${exercise.durationMinutes} min`
-              : `${exercise.sets} sets × ${exercise.reps ?? 10} reps`;
-
-          return (
-            <Pressable
-              key={exercise.id}
-              accessibilityRole="button"
-              accessibilityLabel={`Toggle Exercise ${exercise.name}`}
-              accessibilityState={{ disabled: isUpdatingTask }}
-              disabled={isUpdatingTask}
-              style={[
-                styles.exerciseRow,
-                exercise.completed ? styles.exerciseRowCompleted : null,
-                isUpdatingTask ? styles.buttonDisabled : null
-              ]}
-              onPress={() => {
-                void handleToggleExercise(exercise.id);
-              }}
-            >
-              <View
-                style={[
-                  styles.checkbox,
-                  exercise.completed ? styles.checkboxChecked : null
-                ]}
-              >
-                <Text style={styles.checkboxMark}>
-                  {exercise.completed ? "✓" : ""}
-                </Text>
-              </View>
-
-              <View style={styles.exerciseInfoCol}>
-                <Text
-                  style={[
-                    styles.exerciseName,
-                    exercise.completed ? styles.exerciseNameCompleted : null
-                  ]}
-                >
-                  {exercise.name}
-                </Text>
-                <Text style={styles.exerciseMeta}>
-                  {exercise.category} • {detailText}
-                  {exercise.scaledForFatigue
-                    ? ` • -${fatigueReductionPct}% Fatigue Scaled`
-                    : ""}
-                </Text>
-              </View>
-            </Pressable>
-          );
-        })}
-      </View>
-
-          {/* ===================================================================== */}
-          {/* TRACK 3: ON-DEVICE STEP COUNTER / MANUAL FALLBACK CARD                */}
-          {/* ===================================================================== */}
+          {/* TRACK 3: ON-DEVICE STEP COUNTER / MANUAL FALLBACK CARD */}
           <View style={styles.trackCard}>
             <View style={styles.trackHeaderRow}>
-              <View>
-                <Text style={styles.trackTag}>TRACK 3 • ON-DEVICE TELEMETRY</Text>
-                <Text style={styles.trackTitle}>👟 Daily Step Counter</Text>
+              <View style={styles.trackTitleCol}>
+                <Text style={styles.trackTag}>ACTIVITY</Text>
+                <Text style={styles.trackTitle}>Daily Step Counter</Text>
               </View>
               {renderStepStatusBadge()}
             </View>
 
             <View style={styles.stepSummaryRow}>
               <Text style={styles.stepCountText}>
-                {todaySteps.toLocaleString()} / {dailyStepGoal.toLocaleString()} steps
+                {todaySteps.toLocaleString()} / {dailyStepGoal.toLocaleString()}{" "}
+                steps
               </Text>
               <Text style={styles.stepPctText}>{stepGoalProgressPct}%</Text>
             </View>
@@ -2409,11 +2956,13 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
 
             {renderStepEligibilityNotice()}
 
-            {!pedometerAvailable || stepSource === "manual-fallback" ? (
+            {!isSyncingSteps &&
+            (!pedometerAvailable || stepSource === "manual-fallback") ? (
               <View>
                 <View style={styles.manualProgressBadge}>
                   <Text style={styles.manualProgressBadgeText}>
-                    Manual entry tracked for personal progress (hardware pedometer required for step-only proof unlock)
+                    Manual entry tracked for personal progress (hardware
+                    pedometer required for step-only proof unlock)
                   </Text>
                 </View>
                 {hasAppliedManualSteps ? (
@@ -2447,7 +2996,7 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
                       }}
                       keyboardType="numeric"
                       placeholder="Enter today's steps"
-                      placeholderTextColor="#64748B"
+                      placeholderTextColor={theme.colors.textMuted}
                     />
                     <Pressable
                       accessibilityRole="button"
@@ -2457,7 +3006,7 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
                         void handleApplyManualSteps();
                       }}
                     >
-                      <Text style={styles.applyStepsBtnText}>Apply Steps</Text>
+                      <Text style={styles.applyStepsBtnText}>Apply</Text>
                     </Pressable>
                   </View>
                 )}
@@ -2469,19 +3018,30 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
             ) : null}
           </View>
         </>
-      )}
+      ) : null}
 
-      {/* ===================================================================== */}
-      {/* CRYPTOGRAPHIC PROOF GATE BUTTON                                       */}
-      {/* ===================================================================== */}
-      <View style={styles.proofGateCard}>
-        <Text style={styles.proofGateTitle}>
-          🔐 EIP-712 Cryptographic Proof Gate
-        </Text>
-        <Text style={styles.proofGateDesc}>
-          Hashes today&apos;s nutrition & workout completion summary via Keccak-256 and
-          signs an offline EIP-712 claim for Arbitrum Sepolia ($DHT).
-        </Text>
+      {/* CRYPTOGRAPHIC PROOF GATE CARD */}
+      <View
+        collapsable={false}
+        style={styles.proofGateCard}
+        onLayout={(event) => {
+          const nextY = event?.nativeEvent?.layout?.y;
+          if (typeof nextY === "number" && Number.isFinite(nextY)) {
+            proofGateOffsetYRef.current = nextY;
+          }
+        }}
+      >
+        <View style={styles.proofGateHeader}>
+          <View style={styles.proofGateIconWrap}>
+            <AppIcon name="shield" size={16} color={theme.colors.accent} />
+          </View>
+          <View style={styles.proofGateHeaderText}>
+            <Text style={styles.proofGateTitle}>Daily On-Chain Proof</Text>
+            <Text style={styles.proofGateDesc}>
+              Signs a zero-egress EIP-712 digest for Arbitrum Sepolia (+10 $DHT).
+            </Text>
+          </View>
+        </View>
 
         <Pressable
           testID="checkin-share-feed-toggle"
@@ -2513,101 +3073,166 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
           </View>
           <View style={styles.shareToggleTextCol}>
             <Text style={styles.shareToggleTitle}>
-              Share milestone to Community Feed
+              Share to Community Feed
             </Text>
             <Text style={styles.shareToggleSub}>
-              Optional • Publishes pseudonym, streak &amp; Keccak-256 hash only (zero biometrics)
+              Optional • Publishes pseudonym, streak &amp; proof hash only
             </Text>
           </View>
         </Pressable>
 
-        <Pressable
-          testID="checkin-sign-proof-btn"
-          accessibilityRole="button"
-          accessibilityState={{ disabled: isSubmitting || !canSignProof || isProofLocked }}
-          style={[
-            styles.signProofPrimaryBtn,
-            isSubmitting || !canSignProof || isProofLocked ? styles.buttonDisabled : null
-          ]}
-          disabled={isSubmitting || !canSignProof || isProofLocked}
-          onPress={() => {
-            void handleSignAndDispatchProof();
+        <View
+          collapsable={false}
+          ref={spotlightRegistry?.registerTarget("checkin-proof-cta")}
+          onLayout={(event) => {
+            const nextY = event?.nativeEvent?.layout?.y;
+            const nextHeight = event?.nativeEvent?.layout?.height;
+            if (typeof nextY === "number" && Number.isFinite(nextY)) {
+              proofCtaLocalYRef.current = nextY;
+            }
+            if (
+              typeof nextHeight === "number" &&
+              Number.isFinite(nextHeight) &&
+              nextHeight > 0
+            ) {
+              proofCtaHeightRef.current = nextHeight;
+            }
           }}
         >
-          <Text style={styles.signProofPrimaryBtnText}>
-            {isProofLocked
-              ? "Daily Proof Signed & Claimed ✓"
-              : isSubmitting
-                ? usingExternalWallet
-                  ? "Waiting for Wallet Approval..."
-                  : "Hashing & Signing EIP-712 Proof..."
-                : !canSignProof
-                  ? "Log a meal or finish 1 exercise to unlock"
-                  : "Complete & Sign Daily Proof (+10 $DHT)"}
-          </Text>
-        </Pressable>
+          <Pressable
+            testID="checkin-sign-proof-btn"
+            accessibilityRole="button"
+            accessibilityState={{
+              disabled: isSubmitting || !canSignProof || isProofLocked
+            }}
+            style={[
+              styles.signProofPrimaryBtn,
+              isProofLocked
+                ? styles.signProofLockedBtn
+                : !canSignProof && !isSubmitting
+                  ? styles.signProofUnavailableBtn
+                  : null,
+              isSubmitting ? styles.buttonDisabled : null
+            ]}
+            disabled={isSubmitting || !canSignProof || isProofLocked}
+            onPress={() => {
+              void handleSignAndDispatchProof();
+            }}
+          >
+            <Text
+              style={[
+                styles.signProofPrimaryBtnText,
+                isProofLocked
+                  ? styles.signProofLockedBtnText
+                  : !canSignProof && !isSubmitting
+                    ? styles.signProofUnavailableBtnText
+                    : null
+              ]}
+            >
+              {isProofLocked
+                ? "Daily Proof Signed & Claimed ✓"
+                : isSubmitting
+                  ? usingExternalWallet
+                    ? "Waiting for Wallet Approval..."
+                    : "Hashing & Signing EIP-712 Proof..."
+                  : !canSignProof
+                    ? "Log a meal or finish 1 exercise to unlock"
+                    : "Complete & Sign Daily Proof (+10 $DHT)"}
+            </Text>
+          </Pressable>
+        </View>
 
         {isSubmitting && usingExternalWallet ? (
           <View
             testID="checkin-external-wallet-controls"
-            style={styles.externalWalletControlsRow}
+            style={styles.externalWalletCard}
           >
-            {onOpenExternalWalletApp ? (
+            <Text style={styles.externalWalletStepText}>{statusStep}</Text>
+            <View style={styles.externalWalletControlsRow}>
+              {onOpenExternalWalletApp ? (
+                <Pressable
+                  testID="checkin-open-wallet-btn"
+                  accessibilityRole="button"
+                  accessibilityLabel="Open Wallet App"
+                  style={styles.externalWalletOpenBtn}
+                  onPress={onOpenExternalWalletApp}
+                >
+                  <Text style={styles.externalWalletOpenBtnText}>
+                    Open Wallet App
+                  </Text>
+                </Pressable>
+              ) : null}
               <Pressable
-                testID="checkin-open-wallet-btn"
+                testID="checkin-cancel-signing-btn"
                 accessibilityRole="button"
-                accessibilityLabel="Open Wallet App"
-                style={styles.externalWalletOpenBtn}
-                onPress={onOpenExternalWalletApp}
+                accessibilityLabel="Cancel Wallet Approval"
+                style={styles.externalWalletCancelBtn}
+                onPress={handleCancelPendingSigning}
               >
-                <Text style={styles.externalWalletOpenBtnText}>
-                  Open Wallet App
-                </Text>
+                <Text style={styles.externalWalletCancelBtnText}>Cancel</Text>
               </Pressable>
-            ) : null}
-            <Pressable
-              testID="checkin-cancel-signing-btn"
-              accessibilityRole="button"
-              accessibilityLabel="Cancel Wallet Approval"
-              style={styles.externalWalletCancelBtn}
-              onPress={handleCancelPendingSigning}
-            >
-              <Text style={styles.externalWalletCancelBtnText}>Cancel</Text>
-            </Pressable>
+            </View>
           </View>
-        ) : null}
-
-        <Text style={styles.statusText}>{statusStep}</Text>
+        ) : (
+          <Text style={styles.statusText}>{statusStep}</Text>
+        )}
       </View>
 
-      {/* Quick 1-Tap Habit Rituals (Backward-compatible express check-in) */}
+      {/* Express 1-Tap Micro Habits */}
       <View style={styles.expressSection}>
-        <Text style={styles.expressSectionTitle}>
-          ⚡ Express 1-Tap Micro Habits
-        </Text>
+        <Text style={styles.expressSectionTitle}>Express Micro-Habits</Text>
         {HABIT_CARDS.map((card) => {
           const isBusy = isSubmitting && activeCardId === card.id;
           return (
             <Pressable
               key={card.id}
               accessibilityRole="button"
-              accessibilityState={{ disabled: isSubmitting || !canSignProof || isProofLocked }}
+              accessibilityState={{
+                disabled: isSubmitting || !canSignProof || isProofLocked
+              }}
               style={[
                 styles.expressCard,
-                isSubmitting || !canSignProof || isProofLocked ? styles.buttonDisabled : null
+                isSubmitting || !canSignProof || isProofLocked
+                  ? styles.buttonDisabled
+                  : null
               ]}
               disabled={isSubmitting || !canSignProof || isProofLocked}
               onPress={() => {
                 void handleSignAndDispatchProof(card);
               }}
             >
-              <Text style={styles.expressIcon}>{card.icon}</Text>
+              <View style={styles.expressIconWrap}>
+                <AppIcon
+                  name={
+                    card.id === "cardio-walk"
+                      ? "activity"
+                      : card.id === "mindful-meal"
+                        ? "heart"
+                        : "sun"
+                  }
+                  size={16}
+                  color={theme.colors.accent}
+                />
+              </View>
               <View style={styles.expressTextCol}>
                 <Text style={styles.expressTitle}>{card.title}</Text>
                 <Text style={styles.expressSub}>{card.durationText}</Text>
               </View>
-              <Text style={[styles.expressCta, { color: isProofLocked ? "#94A3B8" : card.accentColor }]}>
-                {isProofLocked ? "Claimed ✓" : isBusy ? "Signing..." : "1-Tap Sign →"}
+              <Text
+                style={[
+                  styles.expressCta,
+                  {
+                    color: isProofLocked
+                      ? theme.colors.textMuted
+                      : theme.colors.accent
+                  }
+                ]}
+              >
+                {isProofLocked
+                  ? "Claimed ✓"
+                  : isBusy
+                    ? "Signing..."
+                    : "1-Tap Sign →"}
               </Text>
             </Pressable>
           );
@@ -2663,898 +3288,1060 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
   );
 };
 
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: "#0B0F17"
-  },
-  scrollContent: {
-    padding: 18,
-    paddingBottom: 36
-  },
-  heroHeader: {
-    marginBottom: 16
-  },
-  heroBadgeRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    marginBottom: 8
-  },
-  dayBadge: {
-    fontSize: 11,
-    fontWeight: "800",
-    color: "#38BDF8",
-    backgroundColor: "#0F172A",
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: "#1E293B"
-  },
-  fatiguePill: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: "#FBBF24",
-    backgroundColor: "#422006",
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 999
-  },
-  sovereigntyPill: {
-    fontSize: 11,
-    fontWeight: "600",
-    color: "#10B981",
-    backgroundColor: "#052E16",
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 999
-  },
-  heading: {
-    fontSize: 22,
-    fontWeight: "800",
-    color: "#F8FAFC",
-    marginBottom: 4
-  },
-  subtitle: {
-    fontSize: 13,
-    color: "#94A3B8",
-    lineHeight: 19
-  },
-  celebrationCard: {
-    backgroundColor: "#052E16",
-    borderWidth: 1,
-    borderColor: "#10B981",
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 16
-  },
-  celebrationTopRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    marginBottom: 12
-  },
-  ringClosedCircle: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: "#064E3B",
-    alignItems: "center",
-    justifyContent: "center",
-    marginRight: 12
-  },
-  ringClosedIcon: {
-    fontSize: 22
-  },
-  celebrationTextCol: {
-    flex: 1
-  },
-  celebrationTitle: {
-    fontSize: 16,
-    fontWeight: "800",
-    color: "#ECFDF5"
-  },
-  celebrationSubtitle: {
-    fontSize: 12,
-    color: "#A7F3D0",
-    marginTop: 2
-  },
-  proofSummaryBox: {
-    backgroundColor: "#022C22",
-    borderRadius: 10,
-    padding: 10,
-    marginBottom: 12
-  },
-  proofSummaryLabel: {
-    fontSize: 10,
-    fontWeight: "700",
-    color: "#6EE7B7",
-    marginBottom: 2
-  },
-  proofHashMono: {
-    fontSize: 12,
-    fontFamily: "monospace",
-    color: "#D1FAE5"
-  },
-  celebrationActionsRow: {
-    flexDirection: "row",
-    gap: 8
-  },
-  l2MintButton: {
-    flex: 1,
-    backgroundColor: "#10B981",
-    paddingVertical: 10,
-    borderRadius: 10,
-    alignItems: "center"
-  },
-  l2MintButtonText: {
-    fontSize: 12,
-    fontWeight: "800",
-    color: "#052E16"
-  },
-  inspectProofButton: {
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: "#34D399",
-    alignItems: "center"
-  },
-  inspectProofButtonText: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#A7F3D0"
-  },
-  l2ReceiptBox: {
-    marginTop: 10,
-    paddingTop: 10,
-    borderTopWidth: 1,
-    borderTopColor: "#065F46"
-  },
-  l2ReceiptTitle: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#34D399"
-  },
-  l2ReceiptMeta: {
-    fontSize: 11,
-    fontFamily: "monospace",
-    color: "#A7F3D0",
-    marginTop: 2
-  },
-  l2ExplorerLink: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: "#38BDF8",
-    textDecorationLine: "underline"
-  },
-  trackCard: {
-    backgroundColor: "#161F30",
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 16,
-    borderWidth: 1,
-    borderColor: "#1E293B"
-  },
-  trackHeaderRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: 12
-  },
-  trackTag: {
-    fontSize: 10,
-    fontWeight: "800",
-    color: "#38BDF8",
-    letterSpacing: 0.6,
-    marginBottom: 2
-  },
-  trackTitle: {
-    fontSize: 17,
-    fontWeight: "700",
-    color: "#F8FAFC"
-  },
-  kcalBadge: {
-    backgroundColor: "#0F172A",
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: "#334155"
-  },
-  kcalBadgeText: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#38BDF8"
-  },
-  progressBarBg: {
-    height: 10,
-    backgroundColor: "#0F172A",
-    borderRadius: 999,
-    overflow: "hidden",
-    marginBottom: 12
-  },
-  progressBarFill: {
-    height: "100%",
-    backgroundColor: "#10B981",
-    borderRadius: 999
-  },
-  macroSummaryRow: {
-    flexDirection: "row",
-    gap: 8,
-    marginBottom: 14
-  },
-  macroPill: {
-    flex: 1,
-    backgroundColor: "#0F172A",
-    borderRadius: 10,
-    padding: 8,
-    alignItems: "center"
-  },
-  macroPillLabel: {
-    fontSize: 10,
-    color: "#94A3B8",
-    marginBottom: 2
-  },
-  macroPillValue: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#F8FAFC"
-  },
-  sectionSubLabel: {
-    fontSize: 12,
-    fontWeight: "600",
-    color: "#CBD5E1",
-    marginBottom: 8
-  },
-  presetChipGrid: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 6,
-    marginBottom: 12
-  },
-  presetChip: {
-    backgroundColor: "#0F172A",
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: "#334155"
-  },
-  presetChipActive: {
-    backgroundColor: "#1E3A8A",
-    borderColor: "#38BDF8"
-  },
-  presetChipText: {
-    fontSize: 12,
-    color: "#94A3B8",
-    fontWeight: "600"
-  },
-  presetChipTextActive: {
-    color: "#F8FAFC",
-    fontWeight: "700"
-  },
-  gramControlRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 8,
-    marginBottom: 12
-  },
-  gramQuickRow: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 6,
-    flex: 1
-  },
-  gramQuickBtn: {
-    backgroundColor: "#0F172A",
-    paddingHorizontal: 9,
-    paddingVertical: 6,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: "#334155"
-  },
-  gramQuickBtnActive: {
-    backgroundColor: "#065F46",
-    borderColor: "#10B981"
-  },
-  gramQuickBtnText: {
-    fontSize: 11,
-    fontWeight: "600",
-    color: "#94A3B8"
-  },
-  gramQuickBtnTextActive: {
-    color: "#ECFDF5",
-    fontWeight: "700"
-  },
-  gramInput: {
-    width: 72,
-    backgroundColor: "#0F172A",
-    borderWidth: 1,
-    borderColor: "#38BDF8",
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    color: "#F8FAFC",
-    fontSize: 13,
-    fontWeight: "700",
-    textAlign: "center"
-  },
-  portionPreviewRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    backgroundColor: "#0F172A",
-    borderRadius: 12,
-    padding: 12
-  },
-  portionPreviewTextCol: {
-    flex: 1,
-    marginRight: 8
-  },
-  portionPreviewTitle: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: "#F8FAFC"
-  },
-  portionPreviewMacros: {
-    fontSize: 11,
-    color: "#38BDF8",
-    marginTop: 2
-  },
-  logFoodBtn: {
-    backgroundColor: "#38BDF8",
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 10
-  },
-  logFoodBtnText: {
-    fontSize: 12,
-    fontWeight: "800",
-    color: "#082F49"
-  },
-  loggedMealsList: {
-    marginTop: 12,
-    paddingTop: 10,
-    borderTopWidth: 1,
-    borderTopColor: "#1E293B"
-  },
-  loggedMealsHeader: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: "#94A3B8",
-    marginBottom: 6
-  },
-  loggedMealRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 8,
-    paddingVertical: 5
-  },
-  loggedMealTextCol: {
-    flex: 1
-  },
-  loggedMealName: {
-    fontSize: 12,
-    color: "#E2E8F0"
-  },
-  loggedMealMacros: {
-    fontSize: 11,
-    fontWeight: "600",
-    color: "#10B981",
-    marginTop: 1
-  },
-  removeFoodBtn: {
-    backgroundColor: "rgba(239, 68, 68, 0.14)",
-    borderWidth: 1,
-    borderColor: "rgba(248, 113, 113, 0.45)",
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 5
-  },
-  removeFoodBtnText: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: "#FCA5A5"
-  },
-  workoutProgressBadge: {
-    backgroundColor: "#0F172A",
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: "#334155"
-  },
-  workoutProgressBadgeText: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#10B981"
-  },
-  exerciseRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "#0F172A",
-    borderRadius: 12,
-    padding: 12,
-    marginBottom: 8,
-    borderWidth: 1,
-    borderColor: "#1E293B"
-  },
-  exerciseRowCompleted: {
-    borderColor: "#10B981",
-    backgroundColor: "#052E16"
-  },
-  checkbox: {
-    width: 24,
-    height: 24,
-    borderRadius: 6,
-    borderWidth: 2,
-    borderColor: "#475569",
-    alignItems: "center",
-    justifyContent: "center",
-    marginRight: 12
-  },
-  checkboxChecked: {
-    backgroundColor: "#10B981",
-    borderColor: "#10B981"
-  },
-  checkboxMark: {
-    fontSize: 14,
-    fontWeight: "800",
-    color: "#052E16"
-  },
-  exerciseInfoCol: {
-    flex: 1
-  },
-  exerciseName: {
-    fontSize: 14,
-    fontWeight: "700",
-    color: "#F8FAFC"
-  },
-  exerciseNameCompleted: {
-    color: "#A7F3D0"
-  },
-  exerciseMeta: {
-    fontSize: 12,
-    color: "#94A3B8",
-    marginTop: 2
-  },
-  proofGateCard: {
-    backgroundColor: "#161F30",
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 16,
-    borderWidth: 1,
-    borderColor: "#10B981"
-  },
-  proofGateTitle: {
-    fontSize: 16,
-    fontWeight: "800",
-    color: "#F8FAFC",
-    marginBottom: 4
-  },
-  proofGateDesc: {
-    fontSize: 12,
-    color: "#94A3B8",
-    marginBottom: 12,
-    lineHeight: 18
-  },
-  signProofPrimaryBtn: {
-    backgroundColor: "#10B981",
-    paddingVertical: 15,
-    borderRadius: 12,
-    alignItems: "center"
-  },
-  signProofPrimaryBtnText: {
-    fontSize: 15,
-    fontWeight: "800",
-    color: "#052E16"
-  },
-  buttonDisabled: {
-    opacity: 0.5
-  },
-  statusText: {
-    marginTop: 10,
-    fontSize: 12,
-    color: "#E2E8F0",
-    textAlign: "center"
-  },
-  expressSection: {
-    marginTop: 4
-  },
-  expressSectionTitle: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: "#94A3B8",
-    marginBottom: 8
-  },
-  expressCard: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "#161F30",
-    borderRadius: 12,
-    padding: 12,
-    marginBottom: 8
-  },
-  expressIcon: {
-    fontSize: 22,
-    marginRight: 10
-  },
-  expressTextCol: {
-    flex: 1
-  },
-  expressTitle: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: "#F8FAFC"
-  },
-  expressSub: {
-    fontSize: 11,
-    color: "#94A3B8"
-  },
-  expressCta: {
-    fontSize: 12,
-    fontWeight: "700"
-  },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: "rgba(2, 6, 23, 0.85)",
-    alignItems: "center",
-    justifyContent: "center",
-    padding: 20
-  },
-  modalCard: {
-    width: "100%",
-    maxWidth: 380,
-    backgroundColor: "#161F30",
-    borderRadius: 16,
-    padding: 18,
-    borderWidth: 1,
-    borderColor: "#334155"
-  },
-  modalTitle: {
-    fontSize: 16,
-    fontWeight: "800",
-    color: "#F8FAFC",
-    marginBottom: 12
-  },
-  modalCodeBox: {
-    backgroundColor: "#0B0F17",
-    borderRadius: 10,
-    padding: 12,
-    marginBottom: 14
-  },
-  modalCodeLine: {
-    fontSize: 11,
-    fontFamily: "monospace",
-    color: "#38BDF8",
-    marginBottom: 4
-  },
-  modalCloseBtn: {
-    backgroundColor: "#334155",
-    paddingVertical: 10,
-    borderRadius: 10,
-    alignItems: "center"
-  },
-  modalCloseBtnText: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: "#F8FAFC"
-  },
-  manualStepBadge: {
-    backgroundColor: "#422006",
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: "#F59E0B"
-  },
-  manualStepBadgeText: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: "#FBBF24"
-  },
-  stepSummaryRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: 8
-  },
-  stepCountText: {
-    fontSize: 15,
-    fontWeight: "800",
-    color: "#F8FAFC"
-  },
-  stepPctText: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#38BDF8"
-  },
-  stepGoalMetText: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#34D399",
-    marginBottom: 8
-  },
-  stepGoalPersonalText: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#38BDF8",
-    marginBottom: 8
-  },
-  manualProgressBadge: {
-    backgroundColor: "#0F172A",
-    borderWidth: 1,
-    borderColor: "#334155",
-    borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    marginBottom: 8
-  },
-  manualProgressBadgeText: {
-    fontSize: 11,
-    fontWeight: "600",
-    color: "#CBD5E1",
-    lineHeight: 16
-  },
-  stepSovereigntyHint: {
-    fontSize: 11,
-    color: "#94A3B8",
-    marginBottom: 8
-  },
-  manualStepRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    marginTop: 4
-  },
-  manualStepInput: {
-    flex: 1,
-    backgroundColor: "#0F172A",
-    borderWidth: 1,
-    borderColor: "#334155",
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    color: "#F8FAFC",
-    fontSize: 13,
-    fontWeight: "700"
-  },
-  applyStepsBtn: {
-    backgroundColor: "#38BDF8",
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 10
-  },
-  applyStepsBtnText: {
-    fontSize: 12,
-    fontWeight: "800",
-    color: "#082F49"
-  },
-  appliedStepRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 8,
-    backgroundColor: "#0F172A",
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    marginTop: 4
-  },
-  appliedStepText: {
-    flex: 1,
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#38BDF8"
-  },
-  reapplyStepsBtn: {
-    backgroundColor: "#1E293B",
-    borderWidth: 1,
-    borderColor: "#38BDF8",
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 8
-  },
-  reapplyStepsBtnText: {
-    fontSize: 11,
-    fontWeight: "800",
-    color: "#38BDF8"
-  },
-  quickNutritionGroup: {
-    marginBottom: 12
-  },
-  quickActionCardCompact: {
-    marginBottom: 6
-  },
-  quickUndoBtn: {
-    alignSelf: "flex-end",
-    backgroundColor: "rgba(239, 68, 68, 0.12)",
-    borderWidth: 1,
-    borderColor: "rgba(248, 113, 113, 0.4)",
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 6
-  },
-  quickUndoBtnText: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: "#FCA5A5"
-  },
-  stepErrorText: {
-    fontSize: 12,
-    fontWeight: "600",
-    color: "#F87171",
-    marginTop: 6
-  },
-  modeToggleRow: {
-    flexDirection: "row",
-    gap: 8,
-    backgroundColor: "#0F172A",
-    borderRadius: 12,
-    padding: 4,
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    marginBottom: 12
-  },
-  modeToggleTab: {
-    flex: 1,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    borderRadius: 9,
-    alignItems: "center",
-    justifyContent: "center"
-  },
-  modeToggleTabActive: {
-    backgroundColor: "#1E3A8A",
-    borderWidth: 1,
-    borderColor: "#38BDF8"
-  },
-  modeToggleTabText: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: "#94A3B8"
-  },
-  modeToggleTabTextActive: {
-    color: "#F8FAFC"
-  },
-  ephemeralNoticeBanner: {
-    backgroundColor: "#0F172A",
-    borderRadius: 12,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    marginBottom: 16
-  },
-  ephemeralNoticeCounts: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#38BDF8",
-    marginBottom: 4
-  },
-  ephemeralNoticeBody: {
-    fontSize: 11,
-    color: "#94A3B8",
-    lineHeight: 16
-  },
-  quickActionCard: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    backgroundColor: "#161F30",
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: "#1E293B"
-  },
-  quickActionCardCompleted: {
-    borderColor: "#10B981",
-    backgroundColor: "#052E16"
-  },
-  quickActionTextCol: {
-    flex: 1,
-    marginRight: 12
-  },
-  quickCardTitle: {
-    fontSize: 16,
-    fontWeight: "700",
-    color: "#F8FAFC",
-    marginBottom: 2
-  },
-  quickCardSub: {
-    fontSize: 12,
-    color: "#94A3B8"
-  },
-  quickActionCta: {
-    fontSize: 12,
-    fontWeight: "800",
-    color: "#38BDF8"
-  },
-  shareToggleRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "#0F172A",
-    borderRadius: 10,
-    padding: 10,
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    gap: 10
-  },
-  shareToggleRowActive: {
-    borderColor: "#38BDF8",
-    backgroundColor: "rgba(56, 189, 248, 0.1)"
-  },
-  shareToggleTextCol: {
-    flex: 1
-  },
-  shareToggleTitle: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#E2E8F0"
-  },
-  shareToggleSub: {
-    fontSize: 10,
-    color: "#94A3B8",
-    marginTop: 2
-  },
-  shareProofBtn: {
-    marginTop: 10,
-    backgroundColor: "rgba(56, 189, 248, 0.15)",
-    borderWidth: 1,
-    borderColor: "#38BDF8",
-    borderRadius: 10,
-    paddingVertical: 10,
-    paddingHorizontal: 14,
-    alignItems: "center"
-  },
-  shareProofBtnShared: {
-    backgroundColor: "rgba(16, 185, 129, 0.15)",
-    borderColor: "#10B981"
-  },
-  shareProofBtnText: {
-    fontSize: 12,
-    fontWeight: "800",
-    color: "#38BDF8"
-  },
-  shareProofBtnTextShared: {
-    color: "#34D399"
-  },
-  externalWalletControlsRow: {
-    flexDirection: "row",
-    gap: 8,
-    marginTop: 10
-  },
-  externalWalletOpenBtn: {
-    flex: 1,
-    backgroundColor: "#0284C7",
-    borderRadius: 10,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    alignItems: "center"
-  },
-  externalWalletOpenBtnText: {
-    fontSize: 12,
-    fontWeight: "800",
-    color: "#FFFFFF"
-  },
-  externalWalletCancelBtn: {
-    backgroundColor: "transparent",
-    borderWidth: 1,
-    borderColor: "#EF4444",
-    borderRadius: 10,
-    paddingVertical: 10,
-    paddingHorizontal: 14,
-    alignItems: "center"
-  },
-  externalWalletCancelBtnText: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#FCA5A5"
-  }
-});
+function createStyles(theme: ThemeTokens) {
+  const { colors, radii, shadows, typography } = theme;
+  return StyleSheet.create({
+    container: {
+      flex: 1,
+      backgroundColor: colors.bg
+    },
+    scrollContent: {
+      padding: 16,
+      paddingBottom: 36
+    },
+    heroHeader: {
+      marginBottom: 14
+    },
+    heroBadgeRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      marginBottom: 8,
+      gap: 8
+    },
+    dayBadgePill: {
+      backgroundColor: colors.accentSoft,
+      paddingHorizontal: 10,
+      paddingVertical: 4,
+      borderRadius: radii.pill
+    },
+    dayBadge: {
+      ...typography.tabularNums,
+      fontSize: 11,
+      fontWeight: "700",
+      color: colors.accent,
+      letterSpacing: 0.4
+    },
+    fatiguePillWrap: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 4,
+      backgroundColor: colors.warningSoft,
+      paddingHorizontal: 10,
+      paddingVertical: 4,
+      borderRadius: radii.pill
+    },
+    fatiguePill: {
+      fontSize: 11,
+      fontWeight: "700",
+      color: colors.warning
+    },
+    sovereigntyPillWrap: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 4,
+      backgroundColor: colors.successSoft,
+      paddingHorizontal: 10,
+      paddingVertical: 4,
+      borderRadius: radii.pill
+    },
+    sovereigntyPill: {
+      fontSize: 11,
+      fontWeight: "600",
+      color: colors.success
+    },
+    heading: {
+      fontSize: 22,
+      fontWeight: "800",
+      color: colors.textPrimary,
+      letterSpacing: -0.4,
+      marginBottom: 3
+    },
+    subtitle: {
+      fontSize: 13,
+      color: colors.textSecondary,
+      lineHeight: 19
+    },
+    dailySummaryCard: {
+      backgroundColor: colors.surface,
+      borderRadius: radii.lg,
+      padding: 14,
+      borderWidth: 1,
+      borderColor: colors.border,
+      marginBottom: 14,
+      ...shadows.card
+    },
+    summaryMetricsGrid: {
+      flexDirection: "row",
+      gap: 8,
+      marginBottom: 12
+    },
+    summaryMetricCell: {
+      flex: 1,
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.md,
+      paddingVertical: 8,
+      paddingHorizontal: 6,
+      alignItems: "center"
+    },
+    summaryMetricValue: {
+      ...typography.tabularNums,
+      fontSize: 14,
+      fontWeight: "800",
+      color: colors.textPrimary
+    },
+    summaryMetricLabel: {
+      ...typography.tabularNums,
+      fontSize: 10,
+      fontWeight: "600",
+      color: colors.textMuted,
+      marginTop: 2
+    },
+    summaryBarsRow: {
+      flexDirection: "row",
+      gap: 10,
+      marginBottom: 10
+    },
+    summaryBarCol: {
+      flex: 1
+    },
+    summaryBarTrack: {
+      height: 6,
+      borderRadius: radii.pill,
+      backgroundColor: colors.surfaceMuted,
+      overflow: "hidden",
+      marginBottom: 4
+    },
+    summaryBarFillAccent: {
+      height: "100%",
+      backgroundColor: colors.accent,
+      borderRadius: radii.pill
+    },
+    summaryBarFillSuccess: {
+      height: "100%",
+      backgroundColor: colors.success,
+      borderRadius: radii.pill
+    },
+    summaryBarCaption: {
+      ...typography.tabularNums,
+      fontSize: 10,
+      fontWeight: "600",
+      color: colors.textSecondary
+    },
+    ephemeralNoticeCounts: {
+      ...typography.tabularNums,
+      fontSize: 11,
+      fontWeight: "600",
+      color: colors.textSecondary,
+      marginBottom: 3
+    },
+    ephemeralNoticeBody: {
+      fontSize: 11,
+      color: colors.textMuted,
+      lineHeight: 15
+    },
+    modeToggleRow: {
+      flexDirection: "row",
+      gap: 6,
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.pill,
+      padding: 4,
+      borderWidth: 1,
+      borderColor: colors.border,
+      marginBottom: 14
+    },
+    modeToggleTab: {
+      flex: 1,
+      minHeight: 38,
+      paddingVertical: 8,
+      paddingHorizontal: 12,
+      borderRadius: radii.pill,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    modeToggleTabActive: {
+      backgroundColor: colors.surface,
+      ...shadows.card
+    },
+    modeToggleTabText: {
+      fontSize: 12,
+      fontWeight: "600",
+      color: colors.textSecondary
+    },
+    modeToggleTabTextActive: {
+      color: colors.accent,
+      fontWeight: "700"
+    },
+    celebrationCard: {
+      backgroundColor: colors.surface,
+      borderWidth: 1.5,
+      borderColor: colors.success,
+      borderRadius: radii.lg,
+      padding: 16,
+      marginBottom: 14,
+      ...shadows.card
+    },
+    celebrationTopRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      marginBottom: 12
+    },
+    ringClosedCircle: {
+      width: 40,
+      height: 40,
+      borderRadius: 20,
+      backgroundColor: colors.successSoft,
+      alignItems: "center",
+      justifyContent: "center",
+      marginRight: 12
+    },
+    celebrationTextCol: {
+      flex: 1
+    },
+    celebrationTitle: {
+      fontSize: 16,
+      fontWeight: "800",
+      color: colors.textPrimary
+    },
+    celebrationSubtitle: {
+      fontSize: 12,
+      color: colors.textSecondary,
+      marginTop: 2
+    },
+    proofSummaryBox: {
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.md,
+      padding: 10,
+      marginBottom: 12
+    },
+    proofSummaryLabel: {
+      fontSize: 10,
+      fontWeight: "700",
+      color: colors.textMuted,
+      marginBottom: 2
+    },
+    proofHashMono: {
+      fontSize: 11,
+      fontFamily: "monospace",
+      color: colors.textPrimary
+    },
+    celebrationActionsRow: {
+      flexDirection: "row",
+      gap: 8
+    },
+    l2MintButton: {
+      flex: 1,
+      backgroundColor: colors.accent,
+      paddingVertical: 10,
+      borderRadius: radii.md,
+      alignItems: "center"
+    },
+    l2MintButtonText: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.accentText
+    },
+    inspectProofButton: {
+      paddingHorizontal: 14,
+      paddingVertical: 10,
+      borderRadius: radii.md,
+      borderWidth: 1,
+      borderColor: colors.borderStrong,
+      backgroundColor: colors.surface,
+      alignItems: "center"
+    },
+    inspectProofButtonText: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.textPrimary
+    },
+    l2ReceiptBox: {
+      marginTop: 12,
+      paddingTop: 10,
+      borderTopWidth: 1,
+      borderTopColor: colors.border
+    },
+    l2ReceiptTitle: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.success
+    },
+    l2ReceiptMeta: {
+      fontSize: 11,
+      fontFamily: "monospace",
+      color: colors.textSecondary,
+      marginTop: 2
+    },
+    l2ExplorerLink: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.accent,
+      textDecorationLine: "underline"
+    },
+    trackCard: {
+      backgroundColor: colors.surface,
+      borderRadius: radii.lg,
+      padding: 16,
+      marginBottom: 14,
+      borderWidth: 1,
+      borderColor: colors.border,
+      ...shadows.card
+    },
+    trackHeaderRow: {
+      flexDirection: "row",
+      justifyContent: "space-between",
+      alignItems: "center",
+      marginBottom: 12,
+      gap: 8
+    },
+    trackTitleCol: {
+      flex: 1
+    },
+    trackTag: {
+      fontSize: 10,
+      fontWeight: "700",
+      color: colors.accent,
+      letterSpacing: 0.6,
+      marginBottom: 2
+    },
+    trackTitle: {
+      fontSize: 16,
+      fontWeight: "700",
+      color: colors.textPrimary
+    },
+    kcalBadge: {
+      backgroundColor: colors.accentSoft,
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: radii.pill
+    },
+    kcalBadgeText: {
+      ...typography.tabularNums,
+      fontSize: 11,
+      fontWeight: "700",
+      color: colors.accent
+    },
+    progressBarBg: {
+      height: 8,
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.pill,
+      overflow: "hidden",
+      marginBottom: 12
+    },
+    progressBarFill: {
+      height: "100%",
+      backgroundColor: colors.accent,
+      borderRadius: radii.pill
+    },
+    macroSummaryRow: {
+      flexDirection: "row",
+      gap: 8,
+      marginBottom: 14
+    },
+    macroPill: {
+      flex: 1,
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.md,
+      padding: 8,
+      alignItems: "center"
+    },
+    macroPillLabel: {
+      fontSize: 10,
+      fontWeight: "600",
+      color: colors.textMuted,
+      marginBottom: 2
+    },
+    macroPillValue: {
+      ...typography.tabularNums,
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.textPrimary
+    },
+    sectionSubLabel: {
+      fontSize: 12,
+      fontWeight: "600",
+      color: colors.textSecondary,
+      marginBottom: 8
+    },
+    presetChipGrid: {
+      flexDirection: "row",
+      flexWrap: "wrap",
+      gap: 6,
+      marginBottom: 12
+    },
+    presetChip: {
+      backgroundColor: colors.surfaceMuted,
+      paddingHorizontal: 10,
+      paddingVertical: 7,
+      borderRadius: radii.pill,
+      borderWidth: 1,
+      borderColor: colors.border
+    },
+    presetChipActive: {
+      backgroundColor: colors.accentSoft,
+      borderColor: colors.accent
+    },
+    presetChipText: {
+      fontSize: 12,
+      color: colors.textSecondary,
+      fontWeight: "600"
+    },
+    presetChipTextActive: {
+      color: colors.accent,
+      fontWeight: "700"
+    },
+    gramControlRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: 8,
+      marginBottom: 12
+    },
+    gramQuickRow: {
+      flexDirection: "row",
+      flexWrap: "wrap",
+      gap: 6,
+      flex: 1
+    },
+    gramQuickBtn: {
+      backgroundColor: colors.surfaceMuted,
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: radii.sm,
+      borderWidth: 1,
+      borderColor: colors.border
+    },
+    gramQuickBtnActive: {
+      backgroundColor: colors.accent,
+      borderColor: colors.accent
+    },
+    gramQuickBtnText: {
+      ...typography.tabularNums,
+      fontSize: 11,
+      fontWeight: "600",
+      color: colors.textSecondary
+    },
+    gramQuickBtnTextActive: {
+      color: colors.accentText,
+      fontWeight: "700"
+    },
+    gramInput: {
+      ...typography.tabularNums,
+      width: 72,
+      backgroundColor: colors.surfaceMuted,
+      borderWidth: 1,
+      borderColor: colors.accent,
+      borderRadius: radii.sm,
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      color: colors.textPrimary,
+      fontSize: 13,
+      fontWeight: "700",
+      textAlign: "center"
+    },
+    portionPreviewRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.md,
+      padding: 12
+    },
+    portionPreviewTextCol: {
+      flex: 1,
+      marginRight: 8
+    },
+    portionPreviewTitle: {
+      fontSize: 13,
+      fontWeight: "700",
+      color: colors.textPrimary
+    },
+    portionPreviewMacros: {
+      ...typography.tabularNums,
+      fontSize: 11,
+      color: colors.accent,
+      fontWeight: "600",
+      marginTop: 2
+    },
+    logFoodBtn: {
+      backgroundColor: colors.accent,
+      paddingHorizontal: 14,
+      paddingVertical: 9,
+      borderRadius: radii.md
+    },
+    logFoodBtnText: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.accentText
+    },
+    loggedMealsList: {
+      marginTop: 12,
+      paddingTop: 10,
+      borderTopWidth: 1,
+      borderTopColor: colors.border
+    },
+    loggedMealsHeader: {
+      fontSize: 11,
+      fontWeight: "700",
+      color: colors.textMuted,
+      marginBottom: 6
+    },
+    loggedMealRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: 8,
+      paddingVertical: 6,
+      borderBottomWidth: 1,
+      borderBottomColor: colors.surfaceMuted
+    },
+    loggedMealTextCol: {
+      flex: 1
+    },
+    loggedMealName: {
+      fontSize: 13,
+      fontWeight: "600",
+      color: colors.textPrimary
+    },
+    loggedMealMacros: {
+      ...typography.tabularNums,
+      fontSize: 11,
+      fontWeight: "600",
+      color: colors.success,
+      marginTop: 1
+    },
+    removeFoodBtn: {
+      backgroundColor: colors.dangerSoft,
+      borderRadius: radii.pill,
+      paddingHorizontal: 10,
+      paddingVertical: 5
+    },
+    removeFoodBtnText: {
+      fontSize: 11,
+      fontWeight: "700",
+      color: colors.danger
+    },
+    workoutProgressBadge: {
+      backgroundColor: colors.successSoft,
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: radii.pill
+    },
+    workoutProgressBadgeText: {
+      ...typography.tabularNums,
+      fontSize: 11,
+      fontWeight: "700",
+      color: colors.success
+    },
+    exerciseRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.md,
+      padding: 12,
+      marginBottom: 8,
+      borderWidth: 1,
+      borderColor: colors.border
+    },
+    exerciseRowCompleted: {
+      borderColor: colors.success,
+      backgroundColor: colors.successSoft
+    },
+    checkbox: {
+      width: 22,
+      height: 22,
+      borderRadius: 6,
+      borderWidth: 1.5,
+      borderColor: colors.borderStrong,
+      backgroundColor: colors.surface,
+      alignItems: "center",
+      justifyContent: "center",
+      marginRight: 12
+    },
+    checkboxChecked: {
+      backgroundColor: colors.accent,
+      borderColor: colors.accent
+    },
+    checkboxMark: {
+      fontSize: 13,
+      fontWeight: "800",
+      color: colors.accentText
+    },
+    exerciseInfoCol: {
+      flex: 1
+    },
+    exerciseName: {
+      fontSize: 14,
+      fontWeight: "700",
+      color: colors.textPrimary
+    },
+    exerciseNameCompleted: {
+      color: colors.success
+    },
+    exerciseMeta: {
+      fontSize: 12,
+      color: colors.textSecondary,
+      marginTop: 2
+    },
+    proofGateCard: {
+      backgroundColor: colors.surface,
+      borderRadius: radii.lg,
+      padding: 16,
+      marginBottom: 16,
+      borderWidth: 1,
+      borderColor: colors.border,
+      ...shadows.card
+    },
+    proofGateHeader: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 10,
+      marginBottom: 12
+    },
+    proofGateIconWrap: {
+      width: 34,
+      height: 34,
+      borderRadius: radii.md,
+      backgroundColor: colors.accentSoft,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    proofGateHeaderText: {
+      flex: 1
+    },
+    proofGateTitle: {
+      fontSize: 16,
+      fontWeight: "800",
+      color: colors.textPrimary
+    },
+    proofGateDesc: {
+      fontSize: 12,
+      color: colors.textSecondary,
+      lineHeight: 17,
+      marginTop: 2
+    },
+    signProofPrimaryBtn: {
+      backgroundColor: colors.accent,
+      minHeight: 50,
+      paddingVertical: 14,
+      paddingHorizontal: 16,
+      borderRadius: radii.md,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    signProofLockedBtn: {
+      backgroundColor: colors.successSoft,
+      borderWidth: 1,
+      borderColor: colors.success
+    },
+    signProofUnavailableBtn: {
+      backgroundColor: colors.surfaceMuted,
+      borderWidth: 1,
+      borderColor: colors.borderStrong
+    },
+    signProofPrimaryBtnText: {
+      fontSize: 14,
+      fontWeight: "800",
+      color: colors.accentText
+    },
+    signProofLockedBtnText: {
+      color: colors.success
+    },
+    signProofUnavailableBtnText: {
+      color: colors.textSecondary
+    },
+    buttonDisabled: {
+      opacity: 0.55
+    },
+    statusText: {
+      marginTop: 10,
+      fontSize: 12,
+      color: colors.textSecondary,
+      textAlign: "center",
+      lineHeight: 17
+    },
+    expressSection: {
+      marginTop: 4
+    },
+    expressSectionTitle: {
+      fontSize: 12,
+      fontWeight: "700",
+      textTransform: "uppercase",
+      letterSpacing: 0.5,
+      color: colors.textMuted,
+      marginBottom: 8
+    },
+    expressCard: {
+      flexDirection: "row",
+      alignItems: "center",
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: radii.md,
+      padding: 12,
+      marginBottom: 8,
+      ...shadows.card
+    },
+    expressIconWrap: {
+      width: 34,
+      height: 34,
+      borderRadius: radii.sm,
+      backgroundColor: colors.accentSoft,
+      alignItems: "center",
+      justifyContent: "center",
+      marginRight: 10
+    },
+    expressTextCol: {
+      flex: 1
+    },
+    expressTitle: {
+      fontSize: 13,
+      fontWeight: "700",
+      color: colors.textPrimary
+    },
+    expressSub: {
+      fontSize: 11,
+      color: colors.textSecondary,
+      marginTop: 1
+    },
+    expressCta: {
+      fontSize: 12,
+      fontWeight: "700"
+    },
+    modalBackdrop: {
+      flex: 1,
+      backgroundColor: colors.overlay,
+      alignItems: "center",
+      justifyContent: "center",
+      padding: 20
+    },
+    modalCard: {
+      width: "100%",
+      maxWidth: 380,
+      backgroundColor: colors.surface,
+      borderRadius: radii.xl,
+      padding: 20,
+      borderWidth: 1,
+      borderColor: colors.border,
+      ...shadows.modal
+    },
+    modalTitle: {
+      fontSize: 17,
+      fontWeight: "800",
+      color: colors.textPrimary,
+      marginBottom: 12
+    },
+    modalCodeBox: {
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.md,
+      padding: 12,
+      marginBottom: 14
+    },
+    modalCodeLine: {
+      fontSize: 11,
+      fontFamily: "monospace",
+      color: colors.textPrimary,
+      marginBottom: 4
+    },
+    modalCloseBtn: {
+      backgroundColor: colors.accent,
+      paddingVertical: 11,
+      borderRadius: radii.md,
+      alignItems: "center"
+    },
+    modalCloseBtnText: {
+      fontSize: 13,
+      fontWeight: "700",
+      color: colors.accentText
+    },
+    manualStepBadge: {
+      backgroundColor: colors.warningSoft,
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: radii.pill
+    },
+    manualStepBadgeText: {
+      fontSize: 11,
+      fontWeight: "700",
+      color: colors.warning
+    },
+    stepSummaryRow: {
+      flexDirection: "row",
+      justifyContent: "space-between",
+      alignItems: "center",
+      marginBottom: 8
+    },
+    stepCountText: {
+      ...typography.tabularNums,
+      fontSize: 15,
+      fontWeight: "800",
+      color: colors.textPrimary
+    },
+    stepPctText: {
+      ...typography.tabularNums,
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.accent
+    },
+    stepGoalMetText: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.success,
+      minHeight: 16,
+      marginBottom: 8
+    },
+    stepGoalPersonalText: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.accent,
+      minHeight: 16,
+      marginBottom: 8
+    },
+    manualProgressBadge: {
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.md,
+      paddingHorizontal: 10,
+      paddingVertical: 8,
+      marginBottom: 8
+    },
+    manualProgressBadgeText: {
+      fontSize: 11,
+      fontWeight: "500",
+      color: colors.textSecondary,
+      lineHeight: 16
+    },
+    stepSovereigntyHint: {
+      fontSize: 11,
+      color: colors.textMuted,
+      minHeight: 16,
+      marginBottom: 8
+    },
+    manualStepRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+      marginTop: 4
+    },
+    manualStepInput: {
+      ...typography.tabularNums,
+      flex: 1,
+      backgroundColor: colors.surfaceMuted,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: radii.md,
+      paddingHorizontal: 12,
+      paddingVertical: 9,
+      color: colors.textPrimary,
+      fontSize: 13,
+      fontWeight: "600"
+    },
+    applyStepsBtn: {
+      backgroundColor: colors.accent,
+      paddingHorizontal: 16,
+      paddingVertical: 10,
+      borderRadius: radii.md
+    },
+    applyStepsBtnText: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.accentText
+    },
+    appliedStepRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: 8,
+      backgroundColor: colors.accentSoft,
+      borderRadius: radii.md,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+      marginTop: 4
+    },
+    appliedStepText: {
+      ...typography.tabularNums,
+      flex: 1,
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.accent
+    },
+    reapplyStepsBtn: {
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.borderStrong,
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: radii.sm
+    },
+    reapplyStepsBtnText: {
+      fontSize: 11,
+      fontWeight: "700",
+      color: colors.textPrimary
+    },
+    quickNutritionGroup: {
+      marginBottom: 12
+    },
+    quickActionCardCompact: {
+      marginBottom: 6
+    },
+    quickUndoBtn: {
+      alignSelf: "flex-end",
+      backgroundColor: colors.dangerSoft,
+      borderRadius: radii.pill,
+      paddingHorizontal: 10,
+      paddingVertical: 5
+    },
+    quickUndoBtnText: {
+      ...typography.tabularNums,
+      fontSize: 11,
+      fontWeight: "700",
+      color: colors.danger
+    },
+    stepErrorText: {
+      fontSize: 12,
+      fontWeight: "600",
+      color: colors.danger,
+      marginTop: 6
+    },
+    quickActionCard: {
+      flexDirection: "row",
+      alignItems: "center",
+      backgroundColor: colors.surface,
+      borderRadius: radii.lg,
+      padding: 14,
+      marginBottom: 12,
+      borderWidth: 1,
+      borderColor: colors.border,
+      gap: 12,
+      ...shadows.card
+    },
+    quickActionCardCompleted: {
+      borderColor: colors.success,
+      backgroundColor: colors.successSoft
+    },
+    quickIconBadge: {
+      width: 38,
+      height: 38,
+      borderRadius: radii.md,
+      backgroundColor: colors.accentSoft,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    quickIconBadgeDone: {
+      backgroundColor: colors.surface
+    },
+    quickActionTextCol: {
+      flex: 1
+    },
+    quickCardTitle: {
+      fontSize: 15,
+      fontWeight: "700",
+      color: colors.textPrimary,
+      marginBottom: 2
+    },
+    quickCardSub: {
+      ...typography.tabularNums,
+      fontSize: 12,
+      color: colors.textSecondary
+    },
+    quickActionCta: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.accent
+    },
+    quickActionCtaDone: {
+      color: colors.success
+    },
+    shareToggleRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.md,
+      padding: 11,
+      marginBottom: 12,
+      borderWidth: 1,
+      borderColor: colors.border
+    },
+    shareToggleRowActive: {
+      borderColor: colors.accent,
+      backgroundColor: colors.accentSoft
+    },
+    shareToggleTextCol: {
+      flex: 1
+    },
+    shareToggleTitle: {
+      fontSize: 13,
+      fontWeight: "700",
+      color: colors.textPrimary
+    },
+    shareToggleSub: {
+      fontSize: 11,
+      color: colors.textSecondary,
+      marginTop: 2
+    },
+    shareProofBtn: {
+      marginTop: 10,
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 6,
+      backgroundColor: colors.accentSoft,
+      borderRadius: radii.md,
+      paddingVertical: 10,
+      paddingHorizontal: 14
+    },
+    shareProofBtnShared: {
+      backgroundColor: colors.successSoft
+    },
+    shareProofBtnText: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.accent
+    },
+    shareProofBtnTextShared: {
+      color: colors.success
+    },
+    externalWalletCard: {
+      marginTop: 12,
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.md,
+      padding: 12,
+      borderWidth: 1,
+      borderColor: colors.border
+    },
+    externalWalletStepText: {
+      fontSize: 12,
+      fontWeight: "600",
+      color: colors.textPrimary,
+      marginBottom: 10
+    },
+    externalWalletControlsRow: {
+      flexDirection: "row",
+      gap: 8
+    },
+    externalWalletOpenBtn: {
+      flex: 1,
+      backgroundColor: colors.accent,
+      borderRadius: radii.md,
+      paddingVertical: 10,
+      paddingHorizontal: 12,
+      alignItems: "center"
+    },
+    externalWalletOpenBtnText: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.accentText
+    },
+    externalWalletCancelBtn: {
+      backgroundColor: colors.dangerSoft,
+      borderRadius: radii.md,
+      paddingVertical: 10,
+      paddingHorizontal: 14,
+      alignItems: "center"
+    },
+    externalWalletCancelBtnText: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.danger
+    }
+  });
+}

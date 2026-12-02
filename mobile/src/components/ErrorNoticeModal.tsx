@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
 import { copyTextToClipboard } from "../services/clipboardService";
 import {
@@ -8,6 +8,8 @@ import {
   isRateLimitRpcError,
   RpcRateLimitError
 } from "../services/l2ContractService";
+import { ThemeTokens, useTheme } from "../theme";
+import { AppIcon } from "./AppIcon";
 
 export interface ErrorNoticePayload {
   readonly title: string;
@@ -129,6 +131,8 @@ export const ErrorNoticeModal: React.FC<ErrorNoticeModalProps> = ({
   retryActionLabel = "Retry Unlock",
   onCopyWalletAddress
 }) => {
+  const { theme } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
   const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
 
   useEffect(() => {
@@ -177,12 +181,27 @@ export const ErrorNoticeModal: React.FC<ErrorNoticeModalProps> = ({
     >
       <View style={styles.backdrop}>
         <View style={styles.modalContainer}>
-          <Text style={styles.tag}>
-            {notice.isInsufficientGas
-              ? "ARBITRUM SEPOLIA GAS REQUIRED"
-              : "ACTION ERROR"}
-          </Text>
-          <Text style={styles.title}>{notice.title}</Text>
+          <View style={styles.headerRow}>
+            <View style={styles.iconWrap}>
+              <AppIcon
+                name={notice.isInsufficientGas ? "alert-triangle" : "alert-circle"}
+                size={18}
+                color={
+                  notice.isInsufficientGas
+                    ? theme.colors.warning
+                    : theme.colors.danger
+                }
+              />
+            </View>
+            <View style={styles.headerTextCol}>
+              <Text style={styles.tag}>
+                {notice.isInsufficientGas
+                  ? "ARBITRUM SEPOLIA GAS REQUIRED"
+                  : "ACTION ERROR"}
+              </Text>
+              <Text style={styles.title}>{notice.title}</Text>
+            </View>
+          </View>
 
           <View style={styles.errorBox}>
             <Text style={styles.messageText}>{notice.message}</Text>
@@ -212,6 +231,7 @@ export const ErrorNoticeModal: React.FC<ErrorNoticeModalProps> = ({
                   void handleCopyPress();
                 }}
               >
+                <AppIcon name="copy" size={14} color={theme.colors.accentText} />
                 <Text style={styles.copyBtnText}>Copy Wallet Address</Text>
               </Pressable>
 
@@ -252,115 +272,142 @@ export const ErrorNoticeModal: React.FC<ErrorNoticeModalProps> = ({
   );
 };
 
-const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: "rgba(2, 6, 23, 0.88)",
-    justifyContent: "center",
-    alignItems: "center",
-    padding: 20
-  },
-  modalContainer: {
-    width: "100%",
-    maxWidth: 400,
-    backgroundColor: "#0F172A",
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: "#334155",
-    padding: 20
-  },
-  tag: {
-    fontSize: 10,
-    fontWeight: "800",
-    letterSpacing: 1,
-    color: "#F87171",
-    marginBottom: 4
-  },
-  title: {
-    fontSize: 18,
-    fontWeight: "800",
-    color: "#F8FAFC",
-    marginBottom: 12
-  },
-  errorBox: {
-    backgroundColor: "#2A1215",
-    borderWidth: 1,
-    borderColor: "#7F1D1D",
-    borderRadius: 12,
-    padding: 12,
-    marginBottom: 14
-  },
-  messageText: {
-    fontSize: 13,
-    lineHeight: 19,
-    color: "#FCA5A5",
-    fontWeight: "600"
-  },
-  gasShortcutSection: {
-    marginBottom: 14
-  },
-  addressCard: {
-    backgroundColor: "#0A101D",
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    borderRadius: 10,
-    padding: 10,
-    marginBottom: 10
-  },
-  addressLabel: {
-    fontSize: 10,
-    fontWeight: "700",
-    color: "#94A3B8",
-    textTransform: "uppercase",
-    marginBottom: 4
-  },
-  walletAddressText: {
-    fontSize: 12,
-    fontFamily: "monospace",
-    color: "#38BDF8"
-  },
-  copyBtn: {
-    backgroundColor: "#0284C7",
-    borderRadius: 10,
-    paddingVertical: 11,
-    alignItems: "center"
-  },
-  copyBtnText: {
-    fontSize: 13,
-    fontWeight: "800",
-    color: "#FFFFFF"
-  },
-  copyFeedbackText: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#34D399",
-    marginTop: 8,
-    textAlign: "center"
-  },
-  dismissBtn: {
-    backgroundColor: "#334155",
-    borderRadius: 10,
-    paddingVertical: 11,
-    alignItems: "center"
-  },
-  dismissBtnText: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: "#F8FAFC"
-  },
-  retryBtn: {
-    backgroundColor: "#10B981",
-    borderRadius: 10,
-    paddingVertical: 11,
-    alignItems: "center",
-    marginBottom: 8
-  },
-  retryBtnText: {
-    fontSize: 13,
-    fontWeight: "800",
-    color: "#022C22"
-  },
-  btnPressed: {
-    opacity: 0.78
-  }
-});
+function createStyles(theme: ThemeTokens) {
+  const { colors, radii, shadows } = theme;
+  return StyleSheet.create({
+    backdrop: {
+      flex: 1,
+      backgroundColor: colors.overlay,
+      justifyContent: "center",
+      alignItems: "center",
+      padding: 20
+    },
+    modalContainer: {
+      width: "100%",
+      maxWidth: 400,
+      backgroundColor: colors.surface,
+      borderRadius: radii.xl,
+      borderWidth: 1,
+      borderColor: colors.border,
+      padding: 20,
+      ...shadows.modal
+    },
+    headerRow: {
+      flexDirection: "row",
+      alignItems: "flex-start",
+      gap: 12,
+      marginBottom: 14
+    },
+    iconWrap: {
+      width: 36,
+      height: 36,
+      borderRadius: radii.md,
+      backgroundColor: colors.dangerSoft,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    headerTextCol: {
+      flex: 1
+    },
+    tag: {
+      fontSize: 10,
+      fontWeight: "700",
+      letterSpacing: 0.7,
+      color: colors.danger,
+      marginBottom: 2
+    },
+    title: {
+      fontSize: 18,
+      fontWeight: "800",
+      color: colors.textPrimary,
+      letterSpacing: -0.2
+    },
+    errorBox: {
+      backgroundColor: colors.dangerSoft,
+      borderRadius: radii.md,
+      padding: 12,
+      marginBottom: 14
+    },
+    messageText: {
+      fontSize: 13,
+      lineHeight: 19,
+      color: colors.danger,
+      fontWeight: "600"
+    },
+    gasShortcutSection: {
+      marginBottom: 14
+    },
+    addressCard: {
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.md,
+      padding: 12,
+      marginBottom: 10
+    },
+    addressLabel: {
+      fontSize: 10,
+      fontWeight: "700",
+      color: colors.textMuted,
+      textTransform: "uppercase",
+      marginBottom: 4
+    },
+    walletAddressText: {
+      fontSize: 12,
+      fontFamily: "monospace",
+      color: colors.textPrimary
+    },
+    copyBtn: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 6,
+      backgroundColor: colors.accent,
+      borderRadius: radii.md,
+      minHeight: 44,
+      paddingVertical: 11
+    },
+    copyBtnText: {
+      fontSize: 13,
+      fontWeight: "700",
+      color: colors.accentText
+    },
+    copyFeedbackText: {
+      fontSize: 12,
+      fontWeight: "600",
+      color: colors.success,
+      marginTop: 8,
+      textAlign: "center"
+    },
+    dismissBtn: {
+      backgroundColor: colors.surfaceMuted,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: radii.md,
+      minHeight: 44,
+      paddingVertical: 11,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    dismissBtnText: {
+      fontSize: 13,
+      fontWeight: "700",
+      color: colors.textPrimary
+    },
+    retryBtn: {
+      backgroundColor: colors.accent,
+      borderRadius: radii.md,
+      minHeight: 44,
+      paddingVertical: 11,
+      alignItems: "center",
+      justifyContent: "center",
+      marginBottom: 8
+    },
+    retryBtnText: {
+      fontSize: 13,
+      fontWeight: "700",
+      color: colors.accentText
+    },
+    btnPressed: {
+      opacity: 0.78
+    }
+  });
+}

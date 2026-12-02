@@ -1,7 +1,10 @@
 import { Address } from "@dehealth/shared";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { formatShortAddress } from "../services/authService";
+import { ThemeTokens, useTheme } from "../theme";
+import { AppIcon } from "./AppIcon";
+import { SpotlightTargetRegistry } from "./AppWalkthroughModal";
 import { copyWalletAddressToClipboard } from "./ErrorNoticeModal";
 
 export interface StreakFlameHeaderProps {
@@ -12,6 +15,7 @@ export interface StreakFlameHeaderProps {
   readonly fitnessTier?: string;
   readonly onOpenPerksDrawer?: () => void;
   readonly onCopyWalletAddress?: (address: string) => Promise<void> | void;
+  readonly spotlightRegistry?: SpotlightTargetRegistry | null;
 }
 
 export const StreakFlameHeader: React.FC<StreakFlameHeaderProps> = ({
@@ -19,13 +23,25 @@ export const StreakFlameHeader: React.FC<StreakFlameHeaderProps> = ({
   streakCount,
   tokenBalanceDht,
   isFatigueScaled,
-  fitnessTier,
+  fitnessTier: _fitnessTier,
   onOpenPerksDrawer,
-  onCopyWalletAddress
+  onCopyWalletAddress,
+  spotlightRegistry = null
 }) => {
+  const { mode, theme, toggleTheme } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+
   const [isAddressCopied, setIsAddressCopied] = useState<boolean>(false);
+  const [isFatigueBannerDismissed, setIsFatigueBannerDismissed] =
+    useState<boolean>(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isMountedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    if (isFatigueScaled) {
+      setIsFatigueBannerDismissed(false);
+    }
+  }, [isFatigueScaled]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -71,31 +87,43 @@ export const StreakFlameHeader: React.FC<StreakFlameHeaderProps> = ({
   };
 
   return (
-    <View style={styles.headerContainer}>
-      {/* Top Bar: Brand, DHT Token Capsule & 1-Tap Copyable Wallet Pill */}
-      <View style={styles.topRow}>
+    <View style={styles.headerWrapper}>
+      {/* Row 1: Brand Identity + Theme Toggle & 1-Tap Copyable Wallet Pill */}
+      <View testID="header-primary-row" style={styles.topRow}>
         <View style={styles.brandGroup}>
-          <Text style={styles.brandIcon}>⚡</Text>
-          <Text style={styles.brandTitle}>DeHealth</Text>
+          <View style={styles.brandMark}>
+            <AppIcon name="activity" size={14} color={theme.colors.accent} />
+          </View>
+          <Text style={styles.brandTitle} numberOfLines={1}>
+            DeHealth
+          </Text>
         </View>
 
         <View style={styles.rightGroup}>
-          {/* $DHT Token Capsule with Perk Drawer Trigger */}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Open Reward Perks Drawer"
-            style={({ pressed }) => [
-              styles.dhtCapsule,
-              pressed ? styles.capsulePressed : null
-            ]}
-            onPress={onOpenPerksDrawer}
+          <View
+            collapsable={false}
+            ref={spotlightRegistry?.registerTarget("theme-toggle")}
           >
-            <Text style={styles.dhtIcon}>💎</Text>
-            <Text style={styles.dhtBalance}>{tokenBalanceDht} DHT</Text>
-            <Text style={styles.perkArrow}>›</Text>
-          </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                mode === "light" ? "Switch to Dark Mode" : "Switch to Light Mode"
+              }
+              testID="theme-toggle-btn"
+              style={({ pressed }) => [
+                styles.themeToggleBtn,
+                pressed ? styles.pressedOpacity : null
+              ]}
+              onPress={toggleTheme}
+            >
+              <AppIcon
+                name={mode === "light" ? "moon" : "sun"}
+                size={14}
+                color={theme.colors.textSecondary}
+              />
+            </Pressable>
+          </View>
 
-          {/* 1-Tap Copyable Wallet Address Pill */}
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Copy Wallet Address"
@@ -103,13 +131,16 @@ export const StreakFlameHeader: React.FC<StreakFlameHeaderProps> = ({
             style={({ pressed }) => [
               styles.walletCopyPill,
               isAddressCopied ? styles.walletCopyPillCopied : null,
-              pressed ? styles.walletCopyPillPressed : null
+              pressed ? styles.pressedOpacity : null
             ]}
             onPress={() => {
               void handleCopyWalletAddress();
             }}
           >
-            <Text style={styles.walletCopyAddressText}>
+            {!isAddressCopied ? (
+              <AppIcon name="copy" size={11} color={theme.colors.textMuted} />
+            ) : null}
+            <Text style={styles.walletCopyAddressText} numberOfLines={1}>
               {formatShortAddress(userAddress)}
             </Text>
             <Text
@@ -117,6 +148,7 @@ export const StreakFlameHeader: React.FC<StreakFlameHeaderProps> = ({
                 styles.walletCopyBadgeText,
                 isAddressCopied ? styles.walletCopyBadgeCopiedText : null
               ]}
+              numberOfLines={1}
             >
               {isAddressCopied ? "Copied ✓" : "Copy"}
             </Text>
@@ -124,200 +156,225 @@ export const StreakFlameHeader: React.FC<StreakFlameHeaderProps> = ({
         </View>
       </View>
 
-      {/* Gamification Bar: Active Streak Flame & Adaptive Shield Badge */}
-      <View style={styles.gamificationRow}>
-        {/* Active Streak Flame */}
-        <View style={styles.streakFlameContainer}>
-          <Text style={styles.flameIcon}>🔥</Text>
-          <View>
-            <Text style={styles.streakCountText}>{streakCount} Day Streak</Text>
-            <Text style={styles.streakSubtext}>Habit Streak Active</Text>
-          </View>
-        </View>
-
-        {/* Adaptive Shield Badge */}
+      {/* Row 2: Live Streak & $DHT Readout Strip (never collides on 360px screens) */}
+      <View testID="header-metrics-row" style={styles.metricsRow}>
         <View
-          style={[
-            styles.shieldBadge,
-            isFatigueScaled ? styles.shieldFatigue : styles.shieldStandard
-          ]}
+          collapsable={false}
+          ref={spotlightRegistry?.registerTarget("header-metrics")}
+          style={styles.metricsPillsGroup}
         >
-          <Text style={styles.shieldIcon}>{isFatigueScaled ? "🛡️" : "⚔️"}</Text>
-          <Text
-            style={[
-              styles.shieldText,
-              isFatigueScaled ? styles.shieldTextFatigue : styles.shieldTextStandard
-            ]}
-            numberOfLines={1}
-            ellipsizeMode="tail"
+          <View
+            style={styles.streakChip}
+            accessibilityLabel={`${streakCount} day active streak`}
           >
-            {isFatigueScaled
-              ? "Adaptive Guard Active: -30% fatigue scaling applied"
-              : `Standard Goal${fitnessTier ? ` (${fitnessTier})` : ""}`}
-          </Text>
+            <AppIcon name="zap" size={12} color={theme.colors.streak} />
+            <Text style={styles.streakChipText}>{streakCount}d</Text>
+          </View>
+
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Open Reward Perks Drawer"
+            style={({ pressed }) => [
+              styles.dhtCapsule,
+              pressed ? styles.pressedOpacity : null
+            ]}
+            onPress={onOpenPerksDrawer}
+          >
+            <Text style={styles.dhtBalance} numberOfLines={1}>
+              {tokenBalanceDht} DHT
+            </Text>
+            <AppIcon
+              name="chevron-right"
+              size={12}
+              color={theme.colors.accent}
+            />
+          </Pressable>
         </View>
       </View>
+
+      {/* Slim Contextual Adaptive Fatigue Banner (only when active) */}
+      {isFatigueScaled && !isFatigueBannerDismissed ? (
+        <View style={styles.fatigueBanner}>
+          <View style={styles.fatigueBannerLeft}>
+            <AppIcon name="shield" size={13} color={theme.colors.warning} />
+            <Text style={styles.fatigueBannerText} numberOfLines={1}>
+              Adaptive Fatigue Guard active — recovery scaling applied
+            </Text>
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Dismiss Fatigue Guard Notice"
+            style={({ pressed }) => [
+              styles.fatigueDismissBtn,
+              pressed ? styles.pressedOpacity : null
+            ]}
+            onPress={() => {
+              setIsFatigueBannerDismissed(true);
+            }}
+          >
+            <AppIcon name="x" size={13} color={theme.colors.warning} />
+          </Pressable>
+        </View>
+      ) : null}
     </View>
   );
 };
 
-const styles = StyleSheet.create({
-  headerContainer: {
-    backgroundColor: "#0F172A",
-    borderBottomWidth: 1,
-    borderBottomColor: "#1E293B",
-    paddingHorizontal: 16,
-    paddingTop: 12,
-    paddingBottom: 10
-  },
-  topRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    marginBottom: 10
-  },
-  brandGroup: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6
-  },
-  brandIcon: {
-    fontSize: 18,
-    color: "#38BDF8"
-  },
-  brandTitle: {
-    fontSize: 16,
-    fontWeight: "800",
-    color: "#F8FAFC",
-    letterSpacing: 0.3
-  },
-  rightGroup: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8
-  },
-  dhtCapsule: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "#1E293B",
-    paddingVertical: 4,
-    paddingHorizontal: 9,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: "#38BDF8",
-    gap: 4
-  },
-  capsulePressed: {
-    opacity: 0.75,
-    backgroundColor: "#253347"
-  },
-  dhtIcon: {
-    fontSize: 12
-  },
-  dhtBalance: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#38BDF8"
-  },
-  perkArrow: {
-    fontSize: 13,
-    color: "#94A3B8",
-    fontWeight: "700",
-    marginLeft: 1
-  },
-  walletCopyPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    backgroundColor: "#161F30",
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: "#1E293B"
-  },
-  walletCopyPillCopied: {
-    borderColor: "#10B981",
-    backgroundColor: "#052E16"
-  },
-  walletCopyPillPressed: {
-    opacity: 0.78
-  },
-  walletCopyAddressText: {
-    fontSize: 11,
-    fontFamily: "monospace",
-    fontWeight: "700",
-    color: "#38BDF8"
-  },
-  walletCopyBadgeText: {
-    fontSize: 10,
-    fontWeight: "800",
-    color: "#94A3B8"
-  },
-  walletCopyBadgeCopiedText: {
-    color: "#34D399"
-  },
-  gamificationRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    backgroundColor: "#161F30",
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    gap: 8
-  },
-  streakFlameContainer: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8
-  },
-  flameIcon: {
-    fontSize: 22
-  },
-  streakCountText: {
-    fontSize: 14,
-    fontWeight: "800",
-    color: "#F97316"
-  },
-  streakSubtext: {
-    fontSize: 10,
-    color: "#94A3B8",
-    fontWeight: "500"
-  },
-  shieldBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 8,
-    gap: 4,
-    flex: 1,
-    justifyContent: "flex-end"
-  },
-  shieldStandard: {
-    backgroundColor: "rgba(16, 185, 129, 0.12)",
-    borderWidth: 1,
-    borderColor: "rgba(16, 185, 129, 0.3)"
-  },
-  shieldFatigue: {
-    backgroundColor: "rgba(245, 158, 11, 0.15)",
-    borderWidth: 1,
-    borderColor: "rgba(245, 158, 11, 0.4)"
-  },
-  shieldIcon: {
-    fontSize: 11
-  },
-  shieldText: {
-    fontSize: 10,
-    fontWeight: "700"
-  },
-  shieldTextStandard: {
-    color: "#34D399"
-  },
-  shieldTextFatigue: {
-    color: "#FBBF24"
-  }
-});
+function createStyles(theme: ThemeTokens) {
+  const { colors, radii, typography } = theme;
+  return StyleSheet.create({
+    headerWrapper: {
+      backgroundColor: colors.surface,
+      borderBottomWidth: 1,
+      borderBottomColor: colors.border
+    },
+    topRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      paddingHorizontal: 12,
+      paddingTop: 10,
+      paddingBottom: 6,
+      gap: 8
+    },
+    brandGroup: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 6,
+      flexShrink: 1,
+      minWidth: 0
+    },
+    brandMark: {
+      width: 24,
+      height: 24,
+      borderRadius: radii.sm,
+      backgroundColor: colors.accentSoft,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    brandTitle: {
+      fontSize: 15,
+      fontWeight: "800",
+      color: colors.textPrimary,
+      letterSpacing: -0.3,
+      flexShrink: 1
+    },
+    metricsRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      flexWrap: "wrap",
+      paddingHorizontal: 12,
+      paddingBottom: 8,
+      gap: 6
+    },
+    metricsPillsGroup: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 6
+    },
+    streakChip: {
+      flexDirection: "row",
+      alignItems: "center",
+      backgroundColor: colors.streakSoft,
+      paddingHorizontal: 8,
+      paddingVertical: 4,
+      borderRadius: radii.pill,
+      gap: 3
+    },
+    streakChipText: {
+      ...typography.tabularNums,
+      fontSize: 11,
+      fontWeight: "700",
+      color: colors.streak
+    },
+    dhtCapsule: {
+      flexDirection: "row",
+      alignItems: "center",
+      backgroundColor: colors.accentSoft,
+      paddingVertical: 4,
+      paddingHorizontal: 8,
+      borderRadius: radii.pill,
+      gap: 2
+    },
+    dhtBalance: {
+      ...typography.tabularNums,
+      fontSize: 11,
+      fontWeight: "700",
+      color: colors.accent
+    },
+    rightGroup: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 6,
+      flexShrink: 0
+    },
+    themeToggleBtn: {
+      width: 30,
+      height: 30,
+      borderRadius: radii.pill,
+      backgroundColor: colors.surfaceMuted,
+      borderWidth: 1,
+      borderColor: colors.border,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    walletCopyPill: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 4,
+      backgroundColor: colors.surfaceMuted,
+      paddingHorizontal: 8,
+      paddingVertical: 5,
+      borderRadius: radii.pill,
+      borderWidth: 1,
+      borderColor: colors.border
+    },
+    walletCopyPillCopied: {
+      borderColor: colors.success,
+      backgroundColor: colors.successSoft
+    },
+    walletCopyAddressText: {
+      fontSize: 10,
+      fontFamily: "monospace",
+      fontWeight: "700",
+      color: colors.textPrimary
+    },
+    walletCopyBadgeText: {
+      fontSize: 10,
+      fontWeight: "700",
+      color: colors.textMuted
+    },
+    walletCopyBadgeCopiedText: {
+      color: colors.success
+    },
+    pressedOpacity: {
+      opacity: 0.72
+    },
+    fatigueBanner: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      backgroundColor: colors.warningSoft,
+      borderTopWidth: 1,
+      borderTopColor: colors.border,
+      paddingHorizontal: 14,
+      paddingVertical: 6,
+      gap: 8
+    },
+    fatigueBannerLeft: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 6,
+      flex: 1
+    },
+    fatigueBannerText: {
+      fontSize: 11,
+      fontWeight: "600",
+      color: colors.warning,
+      flex: 1
+    },
+    fatigueDismissBtn: {
+      padding: 4
+    }
+  });
+}

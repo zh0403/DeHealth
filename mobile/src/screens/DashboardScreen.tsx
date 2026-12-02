@@ -9,8 +9,9 @@ import {
   WeightLogEntry,
   WeightLogEntrySchema
 } from "@dehealth/shared";
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  LayoutChangeEvent,
   Linking,
   Modal,
   Pressable,
@@ -23,15 +24,19 @@ import {
 import {
   AdminGovernanceModal
 } from "../components/AdminGovernanceModal";
+import {
+  computeSpotlightScrollOffset,
+  SpotlightPrepareOptions,
+  SpotlightTargetRegistry
+} from "../components/AppWalkthroughModal";
 import { copyWalletAddressToClipboard } from "../components/ErrorNoticeModal";
 import {
   applyApprovedPlanReview,
   keepCurrentPlanOnReview,
   PlanReviewModal
 } from "../components/PlanReviewModal";
+import { createThemedRefreshControl } from "../components/ThemedRefreshControl";
 import {
-  buildSevenDayCadence,
-  CadenceDayPill,
   calculateAdherencePct,
   computeRollingWeightAverage,
   evaluateBiWeeklyReview,
@@ -41,6 +46,19 @@ import {
   isCycleBiWeeklyReviewDue,
   WeighInAdaptationProjection
 } from "../services/adaptivePlanEngine";
+import {
+  buildMondayFirstMonthGrid,
+  buildMondayFirstWeekGrid,
+  CadenceCalendarCell,
+  CalendarYearMonth,
+  formatMonthYearLabel,
+  formatShortMonthDay,
+  formatWeekRangeLabel,
+  MONDAY_FIRST_WEEKDAY_LABELS,
+  resolveCycleStartDateKey,
+  shiftCalendarMonth,
+  shiftCalendarWeek
+} from "../services/cadenceCalendar";
 import { copyTextToClipboard } from "../services/clipboardService";
 import {
   isLowGasEthBalance,
@@ -49,6 +67,7 @@ import {
 } from "../services/l2ContractService";
 import { DailyTargetAssessment } from "../services/profileEngine";
 import {
+  formatLocalCalendarDateKey,
   makeDailyProofSignedKey,
   saveActivePlanCycle,
   saveWeightLog
@@ -60,6 +79,8 @@ import {
   saveGovernanceConfig
 } from "../storage/governanceStorage";
 import { isValidPrivateKey } from "../storage/walletStorage";
+import { AppIcon } from "../components/AppIcon";
+import { ThemeTokens, useTheme } from "../theme";
 
 export interface WeightLogValidationResult {
   readonly isValid: boolean;
@@ -176,7 +197,10 @@ export interface DashboardScreenProps {
   readonly proofSignedMap?: Readonly<Record<string, boolean>>;
   readonly authSession?: AuthSessionMetadata | null;
   readonly onSignOut?: () => Promise<void> | void;
+  readonly onOpenWalkthrough?: () => void;
+  readonly onRefresh?: () => Promise<void> | void;
   readonly onError?: (error: unknown) => void;
+  readonly spotlightRegistry?: SpotlightTargetRegistry | null;
 }
 
 export const DashboardScreen: React.FC<DashboardScreenProps> = ({
@@ -210,10 +234,57 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   proofSignedMap = {},
   authSession = null,
   onSignOut,
-  onError
+  onOpenWalkthrough,
+  onRefresh,
+  onError,
+  spotlightRegistry = null
 }) => {
+  const { theme } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+
+  const scrollViewRef = useRef<ScrollView | null>(null);
+  const scrollViewportHeightRef = useRef<number>(540);
+  const heroStatsOffsetYRef = useRef<number>(0);
+  const heroStatsHeightRef = useRef<number>(198);
+  const weightCardOffsetYRef = useRef<number>(220);
+  const weightAnchorLocalYRef = useRef<number>(16);
+  const weightAnchorHeightRef = useRef<number>(100);
+  const cadenceCardOffsetYRef = useRef<number>(540);
+  const cadenceCardHeightRef = useRef<number>(212);
+  const walletCardOffsetYRef = useRef<number>(920);
+  const walletAnchorLocalYRef = useRef<number>(16);
+  const walletAnchorHeightRef = useRef<number>(142);
+
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
+  const isMountedRef = useRef<boolean>(true);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const isRefreshingRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const handleRefresh = async (): Promise<void> => {
+    if (!onRefresh || isRefreshingRef.current || isRefreshing) {
+      return;
+    }
+    isRefreshingRef.current = true;
+    setIsRefreshing(true);
+    try {
+      await Promise.resolve(onRefresh());
+    } catch (err: unknown) {
+      onErrorRef.current?.(err);
+    } finally {
+      isRefreshingRef.current = false;
+      if (isMountedRef.current) {
+        setIsRefreshing(false);
+      }
+    }
+  };
   const isLiveClaim = lastClaimMode === "live";
   const [localGovernanceConfig, setLocalGovernanceConfig] =
     useState<GovernanceConfig>(
@@ -498,9 +569,121 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
     );
   }, [effectiveCycle, effectiveWeightLogs, evaluationNowMs]);
 
-  const cadenceDays = useMemo<readonly CadenceDayPill[]>(() => {
-    return buildSevenDayCadence(effectiveCycle, nowMs, proofSignedMap);
-  }, [effectiveCycle, nowMs, proofSignedMap]);
+  const [isMonthCalendarExpanded, setIsMonthCalendarExpanded] =
+    useState<boolean>(false);
+
+  useEffect(() => {
+    if (!spotlightRegistry) {
+      return;
+    }
+    spotlightRegistry.registerPreparer(
+      "dashboard-hero-stats",
+      (_targetId, options?: SpotlightPrepareOptions) => {
+        const targetY = computeSpotlightScrollOffset({
+          targetOffsetY: heroStatsOffsetYRef.current,
+          targetHeight: heroStatsHeightRef.current,
+          scrollViewportHeight: scrollViewportHeightRef.current,
+          preferredZone: options?.scrollZone ?? "upper",
+          minTooltipClearancePx: options?.minTooltipClearancePx
+        });
+        scrollViewRef.current?.scrollTo?.({ y: targetY, animated: true });
+      }
+    );
+    spotlightRegistry.registerPreparer(
+      "dashboard-weight-log",
+      (_targetId, options?: SpotlightPrepareOptions) => {
+        const targetY = computeSpotlightScrollOffset({
+          targetOffsetY:
+            weightCardOffsetYRef.current + weightAnchorLocalYRef.current,
+          targetHeight: weightAnchorHeightRef.current,
+          scrollViewportHeight: scrollViewportHeightRef.current,
+          preferredZone: options?.scrollZone ?? "upper",
+          minTooltipClearancePx: options?.minTooltipClearancePx
+        });
+        scrollViewRef.current?.scrollTo?.({ y: targetY, animated: true });
+      }
+    );
+    spotlightRegistry.registerPreparer(
+      "dashboard-cadence-calendar",
+      (_targetId, options?: SpotlightPrepareOptions) => {
+        // Keep the calendar in its compact 7-day Week view so cutout height
+        // always leaves >= 240px tooltip clearance on 640px-780px screens.
+        setIsMonthCalendarExpanded(false);
+        const targetY = computeSpotlightScrollOffset({
+          targetOffsetY: cadenceCardOffsetYRef.current,
+          targetHeight: Math.min(cadenceCardHeightRef.current, 224),
+          scrollViewportHeight: scrollViewportHeightRef.current,
+          preferredZone: options?.scrollZone ?? "upper",
+          minTooltipClearancePx: options?.minTooltipClearancePx
+        });
+        scrollViewRef.current?.scrollTo?.({ y: targetY, animated: true });
+      }
+    );
+    spotlightRegistry.registerPreparer(
+      "dashboard-wallet-card",
+      (_targetId, options?: SpotlightPrepareOptions) => {
+        const targetY = computeSpotlightScrollOffset({
+          targetOffsetY:
+            walletCardOffsetYRef.current + walletAnchorLocalYRef.current,
+          targetHeight: walletAnchorHeightRef.current,
+          scrollViewportHeight: scrollViewportHeightRef.current,
+          preferredZone: options?.scrollZone ?? "lower",
+          minTooltipClearancePx: options?.minTooltipClearancePx
+        });
+        scrollViewRef.current?.scrollTo?.({ y: targetY, animated: true });
+      }
+    );
+    return () => {
+      spotlightRegistry.registerPreparer("dashboard-hero-stats", null);
+      spotlightRegistry.registerPreparer("dashboard-weight-log", null);
+      spotlightRegistry.registerPreparer("dashboard-cadence-calendar", null);
+      spotlightRegistry.registerPreparer("dashboard-wallet-card", null);
+    };
+  }, [spotlightRegistry]);
+  const [displayedWeekAnchorDate, setDisplayedWeekAnchorDate] =
+    useState<string>(() => formatLocalCalendarDateKey(nowMs));
+  const [displayedMonth, setDisplayedMonth] = useState<CalendarYearMonth>(() => {
+    const initialDate = new Date(nowMs);
+    return {
+      year: initialDate.getFullYear(),
+      month: initialDate.getMonth()
+    };
+  });
+
+  const cycleStartDateKey = useMemo<string>(() => {
+    return resolveCycleStartDateKey(effectiveCycle);
+  }, [effectiveCycle]);
+
+  const weekCadenceCells = useMemo<readonly CadenceCalendarCell[]>(() => {
+    return buildMondayFirstWeekGrid(
+      effectiveCycle,
+      nowMs,
+      proofSignedMap,
+      displayedWeekAnchorDate
+    );
+  }, [effectiveCycle, nowMs, proofSignedMap, displayedWeekAnchorDate]);
+
+  const monthCadenceRows = useMemo<
+    readonly (readonly CadenceCalendarCell[])[]
+  >(() => {
+    if (!isMonthCalendarExpanded) {
+      return [];
+    }
+    return buildMondayFirstMonthGrid({
+      year: displayedMonth.year,
+      month: displayedMonth.month,
+      cycle: effectiveCycle,
+      nowMs,
+      proofSignedMap
+    });
+  }, [
+    isMonthCalendarExpanded,
+    displayedMonth.year,
+    displayedMonth.month,
+    effectiveCycle,
+    nowMs,
+    proofSignedMap
+  ]);
 
   const proposedReview = useMemo<ProposedPlanReview>(() => {
     const baseReview = evaluateBiWeeklyReview(
@@ -670,19 +853,48 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
     }
   };
 
+  const cycleDayNumber = Math.min(14, Math.max(1, activeDayIndex + 1));
+  const rollingDeltaDisplay = `${adaptationProjection.rollingWeightDeltaKg > 0 ? "+" : ""}${adaptationProjection.rollingWeightDeltaKg.toFixed(2)} kg`;
+  const fatiguePctDisplay = Math.round(
+    (1 - targetAssessment.scalingFactorApplied) * 100
+  );
+
+  const handleScrollViewportLayout = (event: LayoutChangeEvent): void => {
+    const height = event?.nativeEvent?.layout?.height;
+    if (typeof height === "number" && Number.isFinite(height) && height > 0) {
+      scrollViewportHeightRef.current = height;
+    }
+  };
+
   return (
     <ScrollView
+      ref={scrollViewRef}
+      onLayout={handleScrollViewportLayout}
       style={styles.container}
       contentContainerStyle={styles.scrollContent}
+      refreshControl={createThemedRefreshControl({
+        refreshing: isRefreshing,
+        onRefresh: onRefresh ? handleRefresh : undefined,
+        theme,
+        testID: "dashboard-refresh-control"
+      })}
     >
-      <Text style={styles.title}>Athlete Command Center</Text>
+      {/* Editorial Screen Header */}
+      <View style={styles.screenHeader}>
+        <Text style={styles.title}>Dashboard</Text>
+        <View style={styles.cycleHeaderPill}>
+          <Text style={styles.cycleHeaderPillText}>
+            Cycle #{effectiveCycle.cycleNumber} • Day {cycleDayNumber} of 14
+          </Text>
+        </View>
+      </View>
 
       {/* Non-Intrusive 14-Day Bi-Weekly Check-In Due Banner */}
       {reviewDue ? (
         <View style={styles.biWeeklyBanner}>
           <View style={styles.biWeeklyBannerTextCol}>
             <Text style={styles.biWeeklyBannerTag}>
-              📅 BI-WEEKLY CHECK-IN DUE (14 DAYS ELAPSED)
+              BI-WEEKLY CHECK-IN DUE (14 DAYS ELAPSED)
             </Text>
             <Text style={styles.biWeeklyBannerTitle}>
               Cycle #{effectiveCycle.cycleNumber} Adaptation Ready
@@ -699,7 +911,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
               setIsReviewModalOpen(true);
             }}
           >
-            <Text style={styles.biWeeklyReviewBtnText}>Review Plan ›</Text>
+            <Text style={styles.biWeeklyReviewBtnText}>Review ›</Text>
           </Pressable>
         </View>
       ) : null}
@@ -710,29 +922,67 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         </View>
       ) : null}
 
-      {/* Prominent Circular Daily Progress Ring */}
-      <View style={styles.ringCard}>
-        <Text style={styles.ringCardHeading}>Daily Habit Ring</Text>
+      {/* Editorial Hero Stats Grid + Daily Habit Ring */}
+      <View
+        collapsable={false}
+        ref={spotlightRegistry?.registerTarget("dashboard-hero-stats")}
+        onLayout={(event) => {
+          const layout = event?.nativeEvent?.layout;
+          if (layout && Number.isFinite(layout.y) && Number.isFinite(layout.height)) {
+            heroStatsOffsetYRef.current = layout.y;
+            if (layout.height > 0) {
+              heroStatsHeightRef.current = layout.height;
+            }
+          }
+        }}
+        style={styles.heroCard}
+      >
+        <View style={styles.heroTopRow}>
+          <View style={styles.ringCompactWrap}>
+            <View
+              style={[
+                styles.outerGlowRing,
+                ringProgress.pct >= 100 ? styles.outerGlowRingComplete : null
+              ]}
+            >
+              <View style={styles.innerGlowRing}>
+                <Text style={styles.ringPercentText}>{ringProgress.pct}%</Text>
+                <Text style={styles.ringSubtext}>{ringProgress.label}</Text>
+              </View>
+            </View>
+          </View>
 
-        <View style={styles.ringWrapper}>
-          <View style={styles.outerGlowRing}>
-            <View style={styles.innerGlowRing}>
-              <Text style={styles.ringFlameIcon}>🔥</Text>
-              <Text style={styles.ringPercentText}>{ringProgress.pct}%</Text>
-              <Text style={styles.ringSubtext}>{ringProgress.label}</Text>
+          <View style={styles.heroStatsGrid}>
+            <View style={styles.heroStatTile}>
+              <Text style={styles.heroStatLabel}>Cycle Day</Text>
+              <Text style={styles.heroStatValue}>Day {cycleDayNumber}/14</Text>
+            </View>
+            <View style={styles.heroStatTile}>
+              <Text style={styles.heroStatLabel}>Active Streak</Text>
+              <Text style={[styles.heroStatValue, styles.heroStatStreak]}>
+                {streakCount}d
+              </Text>
+            </View>
+            <View style={styles.heroStatTile}>
+              <Text style={styles.heroStatLabel}>$DHT Balance</Text>
+              <Text style={[styles.heroStatValue, styles.heroStatAccent]}>
+                {tokenBalanceDht}
+              </Text>
+            </View>
+            <View style={styles.heroStatTile}>
+              <Text style={styles.heroStatLabel}>Goal</Text>
+              <Text style={styles.heroStatValue}>
+                {effectiveCycle.goal.charAt(0).toUpperCase() +
+                  effectiveCycle.goal.slice(1)}
+              </Text>
             </View>
           </View>
         </View>
 
         <View style={styles.ringStatsRow}>
           <View style={styles.ringStatItem}>
-            <Text style={styles.ringStatValue}>{streakCount}</Text>
-            <Text style={styles.ringStatLabel}>Day Streak</Text>
-          </View>
-          <View style={styles.ringDivider} />
-          <View style={styles.ringStatItem}>
             <Text style={styles.ringStatValue}>
-              {targetAssessment.adjustedSteps}
+              {targetAssessment.adjustedSteps.toLocaleString()}
             </Text>
             <Text style={styles.ringStatLabel}>Goal Steps</Text>
           </View>
@@ -743,49 +993,93 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             </Text>
             <Text style={styles.ringStatLabel}>Active Target</Text>
           </View>
+          <View style={styles.ringDivider} />
+          <View style={styles.ringStatItem}>
+            <Text style={styles.ringStatValue}>{Math.round(adherencePct)}%</Text>
+            <Text style={styles.ringStatLabel}>Adherence</Text>
+          </View>
         </View>
       </View>
 
-      {/* Body Composition & Anytime Weigh-In Card */}
-      <View style={styles.card}>
-        <View style={styles.cardHeaderRow}>
-          <Text style={styles.label}>Body Composition & Rolling Weight</Text>
-          <Text style={styles.cycleTagText}>
-            Cycle #{effectiveCycle.cycleNumber} ({effectiveCycle.goal})
-          </Text>
-        </View>
+      {/* Morning Weight Log & Rolling Adaptation Card */}
+      <View
+        onLayout={(event) => {
+          const y = event?.nativeEvent?.layout?.y;
+          if (typeof y === "number" && Number.isFinite(y)) {
+            weightCardOffsetYRef.current = y;
+          }
+        }}
+        style={styles.card}
+      >
+        <View
+          collapsable={false}
+          ref={spotlightRegistry?.registerTarget("dashboard-weight-log")}
+          onLayout={(event) => {
+            const layout = event?.nativeEvent?.layout;
+            if (layout && Number.isFinite(layout.y) && Number.isFinite(layout.height)) {
+              weightAnchorLocalYRef.current = layout.y;
+              if (layout.height > 0) {
+                weightAnchorHeightRef.current = layout.height;
+              }
+            }
+          }}
+          style={styles.weightSummaryAnchor}
+        >
+          <View style={styles.cardHeaderRow}>
+            <Text style={styles.label}>Morning Weight Log</Text>
+            <View
+              style={[
+                styles.trendDeltaPill,
+                adaptationProjection.rollingWeightDeltaKg === 0
+                  ? styles.trendDeltaNeutral
+                  : styles.trendDeltaActive
+              ]}
+            >
+              <Text
+                style={[
+                  styles.trendDeltaText,
+                  adaptationProjection.rollingWeightDeltaKg === 0
+                    ? styles.trendDeltaTextNeutral
+                    : styles.trendDeltaTextActive
+                ]}
+              >
+                {rollingDeltaDisplay}
+              </Text>
+            </View>
+          </View>
 
-        <View style={styles.weightMetricsRow}>
-          <View style={styles.weightMetricBox}>
-            <Text style={styles.weightMetricLabel}>Latest Weight</Text>
-            <Text style={styles.weightMetricVal}>{latestWeightKg} kg</Text>
-          </View>
-          <View style={styles.weightMetricBox}>
-            <Text style={styles.weightMetricLabel}>7-Day Rolling Avg</Text>
-            <Text style={styles.weightMetricVal}>
-              {rollingAvgWeight !== null ? `${rollingAvgWeight} kg` : `${latestWeightKg} kg`}
-            </Text>
-          </View>
-          <View style={styles.weightMetricBox}>
-            <Text style={styles.weightMetricLabel}>Daily Target</Text>
-            <Text style={styles.weightMetricVal}>
-              {effectiveCycle.targetDailyCalories} kcal
-            </Text>
+          <View style={styles.weightMetricsRow}>
+            <View style={styles.weightMetricBox}>
+              <Text style={styles.weightMetricLabel}>Latest Weight</Text>
+              <Text style={styles.weightMetricVal}>{latestWeightKg} kg</Text>
+            </View>
+            <View style={styles.weightMetricBox}>
+              <Text style={styles.weightMetricLabel}>7-Day Rolling Avg</Text>
+              <Text style={styles.weightMetricVal}>
+                {rollingAvgWeight !== null
+                  ? `${rollingAvgWeight} kg`
+                  : `${latestWeightKg} kg`}
+              </Text>
+            </View>
+            <View style={styles.weightMetricBox}>
+              <Text style={styles.weightMetricLabel}>Daily Target</Text>
+              <Text style={styles.weightMetricVal}>
+                {effectiveCycle.targetDailyCalories} kcal
+              </Text>
+            </View>
           </View>
         </View>
 
         <View style={styles.adaptationGuardBox}>
           <Text style={styles.adaptationGuardTag}>
             {!reviewDue
-              ? "🛡️ 7-Day Rolling Adaptation • Mid-Cycle Guard"
-              : "📊 7-Day Rolling Adaptation • Review Ready"}
+              ? "7-Day Rolling Adaptation • Mid-Cycle Guard"
+              : "7-Day Rolling Adaptation • Review Ready"}
           </Text>
           <Text style={styles.adaptationGuardMetric}>
-            Rolling Delta:{" "}
-            {adaptationProjection.rollingWeightDeltaKg > 0 ? "+" : ""}
-            {adaptationProjection.rollingWeightDeltaKg.toFixed(2)} kg • Projected:{" "}
+            Rolling Delta: {rollingDeltaDisplay} • Projected:{" "}
             {adaptationProjection.projectedDailyCalories} kcal/day (TDEE{" "}
-            {adaptationProjection.baselineTdee} kcal, bounded [-500, +400], floor 1200 kcal)
+            {adaptationProjection.baselineTdee} kcal)
           </Text>
           <Text style={styles.adaptationGuardText}>
             {adaptationProjection.summaryMessage}
@@ -793,7 +1087,10 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         </View>
 
         {weightFeedback ? (
-          <Text style={styles.weightSavedNotice}>🔒 {weightFeedback}</Text>
+          <View style={styles.weightSavedRow}>
+            <AppIcon name="lock" size={12} color={theme.colors.success} />
+            <Text style={styles.weightSavedNotice}>{weightFeedback}</Text>
+          </View>
         ) : null}
 
         <View style={styles.weightActionsRow}>
@@ -804,7 +1101,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             onPress={handleOpenWeightModal}
           >
             <Text style={styles.logWeightPrimaryBtnText}>
-              ⚖️ Log Weight / Biometrics
+              Log Weight / Biometrics
             </Text>
           </Pressable>
 
@@ -829,83 +1126,357 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                 !reviewDue ? styles.openReviewSecondaryBtnTextDisabled : null
               ]}
             >
-              📊 14-Day Plan Review
+              14-Day Review
             </Text>
           </Pressable>
         </View>
       </View>
 
-      {/* 7-Day Consistency Breakdown */}
-      <View style={styles.card}>
-        <View style={styles.cardHeaderRow}>
-          <Text style={styles.label}>7-Day Consistency Cadence</Text>
-          <Text style={styles.streakIndicator}>🔥 {streakCount} Days Active</Text>
+      {/* Collapsible Monday-First 7-Day ↔ Month Consistency Cadence */}
+      <View
+        collapsable={false}
+        ref={spotlightRegistry?.registerTarget("dashboard-cadence-calendar")}
+        onLayout={(event) => {
+          const layout = event?.nativeEvent?.layout;
+          if (layout && Number.isFinite(layout.y) && Number.isFinite(layout.height)) {
+            cadenceCardOffsetYRef.current = layout.y;
+            if (layout.height > 0) {
+              cadenceCardHeightRef.current = layout.height;
+            }
+          }
+        }}
+        style={styles.card}
+      >
+        {/* Row 1: Fixed Title + Top-Right Toggle Pill (zero coordinate shift) */}
+        <View testID="cadence-header-row-1" style={styles.cadenceHeaderRowPrimary}>
+          <Text
+            style={[styles.label, styles.cadenceHeaderTitle]}
+            numberOfLines={1}
+          >
+            {isMonthCalendarExpanded
+              ? "Consistency Calendar"
+              : "7-Day Consistency Cadence"}
+          </Text>
+          <Pressable
+            testID="cadence-view-toggle"
+            accessibilityRole="button"
+            accessibilityLabel={
+              isMonthCalendarExpanded
+                ? "Collapse to 7-Day Week View"
+                : "Expand to Month Calendar View"
+            }
+            style={({ pressed }) => [
+              styles.cadenceTogglePill,
+              pressed ? styles.btnPressed : null
+            ]}
+            onPress={() => {
+              setIsMonthCalendarExpanded((prev) => {
+                const next = !prev;
+                if (next) {
+                  const current = new Date(nowMs);
+                  setDisplayedMonth({
+                    year: current.getFullYear(),
+                    month: current.getMonth()
+                  });
+                } else {
+                  setDisplayedWeekAnchorDate(formatLocalCalendarDateKey(nowMs));
+                }
+                return next;
+              });
+            }}
+          >
+            <Text style={styles.cadenceToggleText}>
+              {isMonthCalendarExpanded ? "Week" : "Month"}
+            </Text>
+            <AppIcon
+              name={isMonthCalendarExpanded ? "chevron-up" : "chevron-down"}
+              size={12}
+              color={theme.colors.accent}
+            />
+          </Pressable>
         </View>
 
-        <View style={styles.consistencyRow}>
-          {cadenceDays.map((d) => {
-            return (
-              <View
-                key={d.date}
-                accessibilityLabel={`Cadence ${d.weekdayLabel} ${d.date}${d.isToday ? " Today" : ""}${d.isCompleted ? " Completed" : ""}`}
-                style={styles.dayColumn}
-              >
-                <Text
-                  style={[
-                    styles.dayLabel,
-                    d.isToday ? styles.todayLabel : null
-                  ]}
-                >
-                  {d.weekdayLabel}
-                </Text>
-                <View
-                  style={[
-                    styles.dayDot,
-                    d.isCompleted ? styles.dayDotCompleted : styles.dayDotMissed,
-                    d.isToday ? styles.todayDotBorder : null
-                  ]}
-                >
-                  <Text style={styles.dayDotIcon}>
-                    {d.isCompleted ? "🔥" : "·"}
-                  </Text>
-                </View>
-              </View>
-            );
-          })}
+        {/* Row 2: Secondary Metadata Row (Cycle Start + Days Active) */}
+        <View testID="cadence-header-row-2" style={styles.cadenceHeaderRowMeta}>
+          <View testID="cadence-cycle-start-pill" style={styles.cycleStartSubRow}>
+            <AppIcon name="calendar" size={12} color={theme.colors.accent} />
+            <Text style={styles.cycleStartSubText}>
+              Cycle Start: {formatShortMonthDay(cycleStartDateKey)}
+            </Text>
+          </View>
+          <View testID="cadence-days-active-badge" style={styles.streakBadgeRow}>
+            <AppIcon name="zap" size={12} color={theme.colors.streak} />
+            <Text style={styles.streakIndicator}>
+              {streakCount} Days Active
+            </Text>
+          </View>
         </View>
+
+        {!isMonthCalendarExpanded ? (
+          <View>
+            <View style={styles.monthNavRow}>
+              <Pressable
+                testID="cadence-prev-week"
+                accessibilityRole="button"
+                accessibilityLabel="Previous Week"
+                style={({ pressed }) => [
+                  styles.monthNavBtn,
+                  pressed ? styles.btnPressed : null
+                ]}
+                onPress={() => {
+                  setDisplayedWeekAnchorDate((prev) =>
+                    shiftCalendarWeek(prev, -1)
+                  );
+                }}
+              >
+                <AppIcon
+                  name="chevron-left"
+                  size={15}
+                  color={theme.colors.textPrimary}
+                />
+              </Pressable>
+
+              <Text
+                testID="cadence-week-range-label"
+                style={styles.monthNavLabel}
+              >
+                {formatWeekRangeLabel(weekCadenceCells)}
+              </Text>
+
+              <Pressable
+                testID="cadence-next-week"
+                accessibilityRole="button"
+                accessibilityLabel="Next Week"
+                style={({ pressed }) => [
+                  styles.monthNavBtn,
+                  pressed ? styles.btnPressed : null
+                ]}
+                onPress={() => {
+                  setDisplayedWeekAnchorDate((prev) =>
+                    shiftCalendarWeek(prev, 1)
+                  );
+                }}
+              >
+                <AppIcon
+                  name="chevron-right"
+                  size={15}
+                  color={theme.colors.textPrimary}
+                />
+              </Pressable>
+            </View>
+
+            <View testID="cadence-week-grid" style={styles.consistencyRow}>
+              {weekCadenceCells.map((cell) => {
+                return (
+                  <View
+                    key={cell.date}
+                    testID={`cadence-day-${cell.date}`}
+                    accessibilityLabel={`Cadence ${cell.weekdayLabel} ${cell.date}${cell.isToday ? " Today" : ""}${cell.isCompleted ? " Completed" : ""}`}
+                    style={styles.dayColumn}
+                  >
+                    <Text
+                      style={[
+                        styles.dayLabel,
+                        cell.isToday ? styles.todayLabel : null
+                      ]}
+                    >
+                      {cell.weekdayLabel}
+                    </Text>
+                    <View
+                      style={[
+                        styles.dayDot,
+                        cell.isCompleted
+                          ? styles.dayDotCompleted
+                          : styles.dayDotMissed,
+                        cell.isCycleStart ? styles.dayDotCycleStart : null,
+                        cell.isToday ? styles.todayDotBorder : null,
+                        cell.isFuture && !cell.isCompleted
+                          ? styles.dayDotFuture
+                          : null
+                      ]}
+                    >
+                      {cell.isCompleted ? (
+                        <AppIcon
+                          name="check"
+                          size={14}
+                          color={theme.colors.streak}
+                        />
+                      ) : (
+                        <Text
+                          style={[
+                            styles.dayDotNumber,
+                            cell.isToday ? styles.dayDotNumberToday : null,
+                            cell.isFuture ? styles.dayDotNumberFuture : null
+                          ]}
+                        >
+                          {cell.dayOfMonth}
+                        </Text>
+                      )}
+                    </View>
+                    {cell.isCycleStart ? (
+                      <Text
+                        testID="cadence-cycle-start-marker"
+                        style={styles.cycleStartCellTag}
+                      >
+                        Start
+                      </Text>
+                    ) : (
+                      <View style={styles.cycleStartCellSpacer} />
+                    )}
+                  </View>
+                );
+              })}
+            </View>
+          </View>
+        ) : (
+          <View testID="cadence-month-grid">
+            <View style={styles.monthNavRow}>
+              <Pressable
+                testID="cadence-prev-month"
+                accessibilityRole="button"
+                accessibilityLabel="Previous Month"
+                style={({ pressed }) => [
+                  styles.monthNavBtn,
+                  pressed ? styles.btnPressed : null
+                ]}
+                onPress={() => {
+                  setDisplayedMonth((prev) =>
+                    shiftCalendarMonth(prev.year, prev.month, -1)
+                  );
+                }}
+              >
+                <AppIcon
+                  name="chevron-left"
+                  size={15}
+                  color={theme.colors.textPrimary}
+                />
+              </Pressable>
+
+              <Text testID="cadence-month-label" style={styles.monthNavLabel}>
+                {formatMonthYearLabel(
+                  displayedMonth.year,
+                  displayedMonth.month
+                )}
+              </Text>
+
+              <Pressable
+                testID="cadence-next-month"
+                accessibilityRole="button"
+                accessibilityLabel="Next Month"
+                style={({ pressed }) => [
+                  styles.monthNavBtn,
+                  pressed ? styles.btnPressed : null
+                ]}
+                onPress={() => {
+                  setDisplayedMonth((prev) =>
+                    shiftCalendarMonth(prev.year, prev.month, 1)
+                  );
+                }}
+              >
+                <AppIcon
+                  name="chevron-right"
+                  size={15}
+                  color={theme.colors.textPrimary}
+                />
+              </Pressable>
+            </View>
+
+            <View style={styles.monthWeekdayHeaderRow}>
+              {MONDAY_FIRST_WEEKDAY_LABELS.map((label) => (
+                <Text key={label} style={styles.monthWeekdayHeaderText}>
+                  {label}
+                </Text>
+              ))}
+            </View>
+
+            {monthCadenceRows.map((row, rowIdx) => (
+              <View key={`month-row-${rowIdx}`} style={styles.monthWeekRow}>
+                {row.map((cell) => (
+                  <View
+                    key={cell.date}
+                    testID={`cadence-month-day-${cell.date}`}
+                    accessibilityLabel={`Cadence ${cell.weekdayLabel} ${cell.date}${cell.isToday ? " Today" : ""}${cell.isCompleted ? " Completed" : ""}`}
+                    style={styles.monthDayCell}
+                  >
+                    <View
+                      style={[
+                        styles.monthDayDot,
+                        cell.isCompleted
+                          ? styles.dayDotCompleted
+                          : styles.dayDotMissed,
+                        cell.isCycleStart ? styles.dayDotCycleStart : null,
+                        cell.isToday ? styles.todayDotBorder : null,
+                        !cell.isCurrentMonth ? styles.monthDayOutOfMonth : null,
+                        cell.isFuture && !cell.isCompleted
+                          ? styles.dayDotFuture
+                          : null
+                      ]}
+                    >
+                      {cell.isCompleted ? (
+                        <AppIcon
+                          name="check"
+                          size={12}
+                          color={theme.colors.streak}
+                        />
+                      ) : (
+                        <Text
+                          style={[
+                            styles.monthDayNumber,
+                            cell.isToday ? styles.dayDotNumberToday : null,
+                            !cell.isCurrentMonth || cell.isFuture
+                              ? styles.dayDotNumberFuture
+                              : null
+                          ]}
+                        >
+                          {cell.dayOfMonth}
+                        </Text>
+                      )}
+                    </View>
+                    {cell.isCycleStart ? (
+                      <View
+                        testID="cadence-cycle-start-marker"
+                        style={styles.cycleStartDotIndicator}
+                      />
+                    ) : (
+                      <View style={styles.cycleStartDotSpacer} />
+                    )}
+                  </View>
+                ))}
+              </View>
+            ))}
+          </View>
+        )}
       </View>
 
       {/* Daily Target & Rule Engine Adaptive Shield */}
       <View style={styles.card}>
         <View style={styles.cardHeaderRow}>
           <Text style={styles.label}>
-            Biometric Profile Tier: {targetAssessment.fitnessTier}
+            Profile Tier: {targetAssessment.fitnessTier}
           </Text>
           {targetAssessment.isFatigueScaled ? (
             <View style={styles.adaptiveBadgePill}>
               <Text style={styles.adaptiveBadgeText}>
-                🛡️ -{Math.round((1 - targetAssessment.scalingFactorApplied) * 100)}% Fatigue Guard
+                -{fatiguePctDisplay}% Fatigue Guard
               </Text>
             </View>
           ) : (
             <View style={styles.standardBadgePill}>
-              <Text style={styles.standardBadgeText}>⚔️ 100% Standard</Text>
+              <Text style={styles.standardBadgeText}>100% Standard</Text>
             </View>
           )}
         </View>
 
         <Text style={styles.metricValue}>
-          {targetAssessment.adjustedSteps} steps / {targetAssessment.adjustedActiveMinutes} min
+          {targetAssessment.adjustedSteps.toLocaleString()} steps /{" "}
+          {targetAssessment.adjustedActiveMinutes} min
         </Text>
 
         {targetAssessment.isFatigueScaled ? (
           <Text style={styles.fatigueBadge}>
-            🛡️ Adaptive Guard Active: -
-            {Math.round(
-              (1 - targetAssessment.scalingFactorApplied) * 100
-            )}
-            % fatigue scaling applied (&gt;
-            {effectiveGovernanceConfig.inactivityThresholdHours}h gap detected).
+            Adaptive Guard Active: -{fatiguePctDisplay}% fatigue scaling applied
+            (&gt;{effectiveGovernanceConfig.inactivityThresholdHours}h gap
+            detected).
           </Text>
         ) : (
           <Text style={styles.standardSubtext}>
@@ -914,177 +1485,91 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         )}
       </View>
 
-      {/* Admin Governance & On-Chain Contract Inspector Launcher Card */}
-      <View style={styles.card}>
-        <View style={styles.cardHeaderRow}>
-          <Text style={styles.label}>Protocol Governance &amp; L2 Inspector</Text>
-          <Text style={styles.proofBadgeTag}>FR-08 • Arbitrum Sepolia</Text>
-        </View>
-        <Text style={styles.walletDescription}>
-          Threshold: {effectiveGovernanceConfig.inactivityThresholdHours}h • Scaling:{" "}
-          {effectiveGovernanceConfig.fatigueScalingMultiplier.toFixed(2)}x • Step Goal:{" "}
-          {effectiveGovernanceConfig.dailyStepGoal.toLocaleString()} steps
-        </Text>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Governance & Contract Inspector"
-          style={({ pressed }) => [
-            styles.governanceBtn,
-            pressed ? styles.btnPressed : null
-          ]}
-          onPress={() => {
-            setIsGovernanceModalOpen(true);
-          }}
-        >
-          <Text style={styles.governanceBtnText}>
-            ⚙️ Governance &amp; Contract Inspector
-          </Text>
-        </Pressable>
-      </View>
-
-      {/* Reward Perks Vault Launcher Card */}
-      <View style={styles.perksCard}>
-        <View style={styles.perksHeader}>
-          <View style={styles.perksTitleGroup}>
-            <Text style={styles.perksIcon}>💎</Text>
-            <View>
-              <Text style={styles.perksTitle}>Reward Perks Vault</Text>
-              <Text style={styles.perksSubtitle}>
-                Current Balance: {tokenBalanceDht} DHT
-              </Text>
-            </View>
-          </View>
-        </View>
-
-        <Text style={styles.perksDesc}>
-          Redeem your verified on-chain habit tokens for gym day passes, supplement discounts, or export to L2.
-        </Text>
-
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Open Reward Perks Drawer"
-          style={({ pressed }) => [
-            styles.openPerksBtn,
-            pressed ? styles.btnPressed : null
-          ]}
-          onPress={onOpenPerksDrawer}
-        >
-          <Text style={styles.openPerksBtnText}>
-            Open Perks Vault ({tokenBalanceDht} DHT Available) ›
-          </Text>
-        </Pressable>
-      </View>
-
-      {/* Recent Cryptographic Proof Commitments */}
-      <View style={styles.card}>
-        <View style={styles.cardHeaderRow}>
-          <Text style={styles.label}>Cryptographic Proof Commitments</Text>
-          <Text style={styles.proofBadgeTag}>EIP-712 / Keccak-256</Text>
-        </View>
-
-        {lastProofHash ? (
-          <View style={styles.proofCommitmentBox}>
-            <View style={styles.proofStatusRow}>
-              <Text style={styles.proofDot}>●</Text>
-              <Text style={styles.proofStatus}>
-                {isLiveClaim
-                  ? "Confirmed on Arbitrum Sepolia (L2)"
-                  : "Simulated Local Mint (Demo Mode — Configure L2 .env for Live Arbitrum)"}
-              </Text>
-              <Text style={styles.proofStreakBadge}>Streak #{streakCount}</Text>
-            </View>
-
-            <Text style={styles.hashLabel}>Verified Keccak-256 Telemetry Hash:</Text>
-            <Text
-              style={styles.hashText}
-              numberOfLines={1}
-              ellipsizeMode="middle"
-            >
-              {lastProofHash}
-            </Text>
-
-            {lastTxHash ? (
-              <View style={{ marginTop: 6 }}>
-                <Text style={styles.hashLabel}>
-                  {isLiveClaim
-                    ? "Arbitrum Sepolia Transaction Hash:"
-                    : "Simulated Local Transaction Hash:"}
-                </Text>
-                <Text
-                  selectable
-                  accessibilityLabel="L2 Transaction Hash"
-                  style={styles.hashText}
-                  numberOfLines={1}
-                  ellipsizeMode="middle"
-                >
-                  {lastTxHash}
-                </Text>
-              </View>
-            ) : null}
-
-            <Text style={styles.proofAuditNotice}>
-              {isLiveClaim
-                ? "[✓ Proof Verified On-Chain • Zero Biometrics Disclosed]"
-                : "[✓ EIP-712 Proof Verified Locally • Zero Biometrics Disclosed]"}
-            </Text>
-          </View>
-        ) : (
-          <View style={styles.emptyProofBox}>
-            <Text style={styles.emptyProofText}>
-              No cryptographic proofs committed yet this session.
-            </Text>
-            <Text style={styles.emptyProofSub}>
-              Switch to the Check-In tab to sign your first 1-tap habit proof!
-            </Text>
-          </View>
-        )}
-      </View>
-
-      {/* Wallet Card (Mutually Exclusive: Embedded Mini Wallet vs. Read-Only External Wallet) */}
+      {/* Refined Mini Wallet / External Wallet Card */}
       <View
         testID={
           isExternalSession
             ? "dashboard-external-wallet-card"
             : "dashboard-mini-wallet-widget"
         }
+        onLayout={(event) => {
+          const y = event?.nativeEvent?.layout?.y;
+          if (typeof y === "number" && Number.isFinite(y)) {
+            walletCardOffsetYRef.current = y;
+          }
+        }}
         style={styles.card}
       >
-        <View style={styles.cardHeaderRow}>
-          <Text style={styles.label}>
-            {isExternalSession
-              ? "Connected External Wallet"
-              : "Embedded Mini Wallet"}
-          </Text>
-          <Text style={styles.walletBadgeTag}>Arbitrum Sepolia</Text>
-        </View>
-
-        <Text style={styles.walletDescription}>
-          {isExternalSession
-            ? `Connected via ${externalWalletProviderLabel} on Arbitrum Sepolia. Signing stays inside your external wallet.`
-            : "Unified in-app non-custodial wallet persisted in device SecureStore. Sign daily EIP-712 proofs directly without wallet popups."}
-        </Text>
-
-        {/* Live $ETH Gas + $DHT Token Balances */}
-        <View testID="dashboard-wallet-balances-row" style={styles.balancesRow}>
-          <View style={styles.balanceBox}>
-            <Text style={styles.balanceLabel}>Arbitrum Sepolia Gas</Text>
-            <Text testID="dashboard-eth-balance-value" style={styles.balanceValue}>
-              {nativeEthBalance ?? "0.0000"} ETH
+        <View
+          collapsable={false}
+          ref={spotlightRegistry?.registerTarget("dashboard-wallet-card")}
+          onLayout={(event) => {
+            const layout = event?.nativeEvent?.layout;
+            if (layout && Number.isFinite(layout.y) && Number.isFinite(layout.height)) {
+              walletAnchorLocalYRef.current = layout.y;
+              if (layout.height > 0) {
+                walletAnchorHeightRef.current = layout.height;
+              }
+            }
+          }}
+          style={styles.walletSummaryAnchor}
+        >
+          <View style={styles.cardHeaderRow}>
+            <Text style={styles.label}>
+              {isExternalSession
+                ? "Connected External Wallet"
+                : "Embedded Mini Wallet"}
             </Text>
+            <View style={styles.walletBadgePill}>
+              <Text style={styles.walletBadgeTag}>
+                {isExternalSession
+                  ? `Read-Only • ${externalWalletProviderLabel}`
+                  : "Arbitrum Sepolia"}
+              </Text>
+            </View>
           </View>
-          <View style={styles.balanceBox}>
-            <Text style={styles.balanceLabel}>Habit Rewards</Text>
-            <Text testID="dashboard-dht-balance-value" style={styles.balanceValue}>
-              {tokenBalanceDht} DHT
-            </Text>
+
+          <Text style={styles.walletDescription}>
+            {isExternalSession
+              ? `Connected via ${externalWalletProviderLabel} on Arbitrum Sepolia. Signing stays inside your external wallet.`
+              : "Non-custodial on-device wallet secured in SecureStore for Arbitrum Sepolia proof claims."}
+          </Text>
+
+          {/* Clean $ETH & $DHT Balance Rows */}
+          <View testID="dashboard-wallet-balances-row" style={styles.balancesRow}>
+            <View style={styles.balanceBox}>
+              <Text style={styles.balanceLabel}>Arbitrum Sepolia Gas</Text>
+              <Text
+                testID="dashboard-eth-balance-value"
+                style={styles.balanceValue}
+              >
+                {nativeEthBalance ?? "0.0000"} ETH
+              </Text>
+            </View>
+            <View style={styles.balanceBox}>
+              <Text style={styles.balanceLabel}>Habit Rewards</Text>
+              <Text
+                testID="dashboard-dht-balance-value"
+                style={styles.balanceValue}
+              >
+                {tokenBalanceDht} DHT
+              </Text>
+            </View>
           </View>
         </View>
 
         {hasWalletMismatch && boundWalletAddress ? (
-          <View testID="dashboard-wallet-mismatch-banner" style={styles.mismatchBanner}>
-            <Text style={styles.mismatchTitle}>⚠️ Cross-Device Wallet Mismatch</Text>
+          <View
+            testID="dashboard-wallet-mismatch-banner"
+            style={styles.mismatchBanner}
+          >
+            <Text style={styles.mismatchTitle}>
+              Cross-Device Wallet Mismatch
+            </Text>
             <Text style={styles.mismatchBody}>
-              Your Google account is bound to {boundWalletAddress}, which differs from this device&apos;s local wallet. Import your private key to restore signing for your bound wallet.
+              Your Google account is bound to {boundWalletAddress}, which
+              differs from this device&apos;s local wallet. Import your private
+              key to restore signing for your bound wallet.
             </Text>
             <Pressable
               testID="dashboard-mismatch-import-button"
@@ -1096,23 +1581,33 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
               ]}
               onPress={handleOpenWalletKeyModal}
             >
-              <Text style={styles.mismatchBtnText}>🔑 Import Bound Private Key</Text>
+              <Text style={styles.mismatchBtnText}>
+                Import Bound Private Key
+              </Text>
             </Pressable>
           </View>
         ) : null}
 
         {isLowGas ? (
           <View testID="dashboard-low-gas-reminder" style={styles.lowGasBanner}>
-            <Text style={styles.lowGasTitle}>⛽ Low Arbitrum Sepolia Gas</Text>
+            <View style={styles.lowGasHeaderRow}>
+              <AppIcon
+                name="alert-triangle"
+                size={13}
+                color={theme.colors.warning}
+              />
+              <Text style={styles.lowGasTitle}>Low Arbitrum Sepolia Gas</Text>
+            </View>
             <Text style={styles.lowGasBody}>
-              Your $ETH balance is below 0.0001 ETH. Send Arbitrum Sepolia ETH to your 0x address below to cover on-chain proof claims.
+              Balance is below 0.0001 ETH. Fund your 0x address below on
+              Arbitrum Sepolia to submit live on-chain claims.
             </Text>
           </View>
         ) : null}
 
         <View style={styles.walletAddressBox}>
           <Text style={styles.walletSubLabel}>
-            {isExternalSession ? "Public Address:" : "Bound Wallet Address:"}
+            {isExternalSession ? "Public Address" : "Bound Wallet Address"}
           </Text>
           <Text
             selectable
@@ -1139,7 +1634,8 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                 }
               }}
             >
-              <Text style={styles.walletActionBtnText}>📋 Copy Address</Text>
+              <AppIcon name="copy" size={13} color={theme.colors.accentText} />
+              <Text style={styles.walletActionBtnText}>Copy Address</Text>
             </Pressable>
 
             {!isExternalSession ? (
@@ -1153,8 +1649,13 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                 ]}
                 onPress={handleOpenWalletKeyModal}
               >
+                <AppIcon
+                  name="key"
+                  size={13}
+                  color={theme.colors.textPrimary}
+                />
                 <Text style={styles.walletSecondaryBtnText}>
-                  🔑 Manage & Export Private Key
+                  Export Private Key
                 </Text>
               </Pressable>
             ) : null}
@@ -1166,11 +1667,11 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         ) : null}
 
         {lastTxHash ? (
-          <View style={{ marginTop: 8 }}>
+          <View style={styles.lastTxWrap}>
             <Text style={styles.walletSubLabel}>
               {isLiveClaim
-                ? "Last L2 Transaction Hash:"
-                : "Simulated Local Transaction Hash:"}
+                ? "Last L2 Transaction Hash"
+                : "Simulated Local Transaction Hash"}
             </Text>
             <Text
               selectable
@@ -1183,7 +1684,8 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             </Text>
             {!isLiveClaim ? (
               <Text style={styles.walletFeedbackText}>
-                Simulated Local Mint (Demo Mode — Configure L2 .env for Live Arbitrum)
+                Simulated Local Mint (Demo Mode — Configure L2 .env for Live
+                Arbitrum)
               </Text>
             ) : null}
           </View>
@@ -1208,22 +1710,185 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         ) : null}
       </View>
 
-      {/* Account Session & Safe Sign Out Card */}
-      {authSession || onSignOut ? (
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <Text style={styles.label}>Account Session</Text>
-            <Text style={styles.proofBadgeTag}>{authMethodBadgeLabel}</Text>
+      {/* Reward Perks Vault Launcher Card */}
+      <View style={styles.card}>
+        <View style={styles.cardHeaderRow}>
+          <View style={styles.perksTitleGroup}>
+            <View style={styles.perksIconWrap}>
+              <AppIcon name="gift" size={16} color={theme.colors.accent} />
+            </View>
+            <View>
+              <Text style={styles.perksTitle}>Reward Perks Vault</Text>
+              <Text style={styles.perksSubtitle}>
+                Available: {tokenBalanceDht} DHT
+              </Text>
+            </View>
           </View>
-          <Text style={styles.walletDescription}>
-            Signed in as{" "}
-            {authSession?.displayLabel ??
-              (userAddress
-                ? `${userAddress.slice(0, 6)}\u2026${userAddress.slice(-4)}`
-                : "Local Session")}
-            . Signing out returns to Login without deleting your encrypted
-            biometric vault or embedded wallet.
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Open Reward Perks Drawer"
+            style={({ pressed }) => [
+              styles.openPerksBtn,
+              pressed ? styles.btnPressed : null
+            ]}
+            onPress={onOpenPerksDrawer}
+          >
+            <Text style={styles.openPerksBtnText}>Open ›</Text>
+          </Pressable>
+        </View>
+        <Text style={styles.perksDesc}>
+          Redeem verified $DHT tokens for partner gym passes, nutrition
+          vouchers, or L2 bridge perks.
+        </Text>
+      </View>
+
+      {/* Recent Cryptographic Proof Commitments */}
+      <View style={styles.card}>
+        <View style={styles.cardHeaderRow}>
+          <Text style={styles.label}>Cryptographic Proofs</Text>
+          <Text style={styles.proofBadgeTag}>EIP-712 / Keccak-256</Text>
+        </View>
+
+        {lastProofHash ? (
+          <View style={styles.proofCommitmentBox}>
+            <View style={styles.proofStatusRow}>
+              <AppIcon
+                name="check-circle"
+                size={14}
+                color={theme.colors.success}
+              />
+              <Text style={styles.proofStatus}>
+                {isLiveClaim
+                  ? "Confirmed on Arbitrum Sepolia (L2)"
+                  : "Simulated Local Mint (Demo Mode — Configure L2 .env for Live Arbitrum)"}
+              </Text>
+              <Text style={styles.proofStreakBadge}>#{streakCount}</Text>
+            </View>
+
+            <Text style={styles.hashLabel}>Telemetry Hash</Text>
+            <Text
+              style={styles.hashText}
+              numberOfLines={1}
+              ellipsizeMode="middle"
+            >
+              {lastProofHash}
+            </Text>
+
+            {lastTxHash ? (
+              <View style={{ marginTop: 6 }}>
+                <Text style={styles.hashLabel}>
+                  {isLiveClaim
+                    ? "Arbitrum Sepolia Transaction"
+                    : "Simulated Local Transaction"}
+                </Text>
+                <Text
+                  selectable
+                  accessibilityLabel="L2 Transaction Hash"
+                  style={styles.hashText}
+                  numberOfLines={1}
+                  ellipsizeMode="middle"
+                >
+                  {lastTxHash}
+                </Text>
+              </View>
+            ) : null}
+
+            <Text style={styles.proofAuditNotice}>
+              {isLiveClaim
+                ? "Proof Verified On-Chain • Zero Biometrics Disclosed"
+                : "EIP-712 Proof Verified Locally • Zero Biometrics Disclosed"}
+            </Text>
+          </View>
+        ) : (
+          <View style={styles.emptyProofBox}>
+            <Text style={styles.emptyProofText}>
+              No cryptographic proofs committed yet.
+            </Text>
+            <Text style={styles.emptyProofSub}>
+              Complete today&apos;s Check-In to sign your first on-chain proof.
+            </Text>
+          </View>
+        )}
+      </View>
+
+      {/* Protocol Governance & L2 Inspector Launcher */}
+      <View style={styles.card}>
+        <View style={styles.cardHeaderRow}>
+          <Text style={styles.label}>Protocol Governance</Text>
+          <Text style={styles.proofBadgeTag}>Arbitrum Sepolia</Text>
+        </View>
+        <Text style={styles.walletDescription}>
+          Threshold: {effectiveGovernanceConfig.inactivityThresholdHours}h •
+          Scaling:{" "}
+          {effectiveGovernanceConfig.fatigueScalingMultiplier.toFixed(2)}x •
+          Step Goal: {effectiveGovernanceConfig.dailyStepGoal.toLocaleString()}{" "}
+          steps
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Governance & Contract Inspector"
+          style={({ pressed }) => [
+            styles.governanceBtn,
+            pressed ? styles.btnPressed : null
+          ]}
+          onPress={() => {
+            setIsGovernanceModalOpen(true);
+          }}
+        >
+          <AppIcon name="sliders" size={14} color={theme.colors.accent} />
+          <Text style={styles.governanceBtnText}>
+            Governance &amp; Contract Inspector
           </Text>
+        </Pressable>
+      </View>
+
+      {/* Account Session & Safe Sign Out Card */}
+      {authSession || onSignOut || onOpenWalkthrough ? (
+        <View style={styles.card}>
+          {authSession || onSignOut ? (
+            <>
+              <View style={styles.cardHeaderRow}>
+                <Text style={styles.label}>Account Session</Text>
+                <Text style={styles.proofBadgeTag}>{authMethodBadgeLabel}</Text>
+              </View>
+              <Text style={styles.walletDescription}>
+                Signed in as{" "}
+                {authSession?.displayLabel ??
+                  (userAddress
+                    ? `${userAddress.slice(0, 6)}\u2026${userAddress.slice(-4)}`
+                    : "Local Session")}
+                . Signing out preserves your encrypted local vault and embedded
+                wallet.
+              </Text>
+            </>
+          ) : (
+            <View style={styles.cardHeaderRow}>
+              <Text style={styles.label}>Help &amp; Walkthrough</Text>
+            </View>
+          )}
+          {onOpenWalkthrough ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Quick Guide"
+              testID="dashboard-replay-walkthrough-btn"
+              style={({ pressed }) => [
+                styles.quickGuideBtn,
+                onSignOut ? styles.quickGuideBtnSpaced : null,
+                pressed ? styles.btnPressed : null
+              ]}
+              onPress={onOpenWalkthrough}
+            >
+              <View style={styles.quickGuideLeft}>
+                <AppIcon name="info" size={14} color={theme.colors.accent} />
+                <Text style={styles.quickGuideBtnText}>Quick Guide</Text>
+              </View>
+              <AppIcon
+                name="chevron-right"
+                size={14}
+                color={theme.colors.textMuted}
+              />
+            </Pressable>
+          ) : null}
           {onSignOut ? (
             <Pressable
               accessibilityRole="button"
@@ -1240,6 +1905,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                 void handleSignOutPress();
               }}
             >
+              <AppIcon name="log-out" size={14} color={theme.colors.danger} />
               <Text style={styles.signOutBtnText}>
                 {isSigningOut ? "Signing Out..." : "Sign Out"}
               </Text>
@@ -1259,9 +1925,9 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
       >
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>⚖️ Log Weight & Biometrics</Text>
+            <Text style={styles.modalTitle}>Log Weight &amp; Biometrics</Text>
             <Text style={styles.modalSubtitle}>
-              Encrypted locally via AES/Keccak-CTR + HMAC-SHA256. Updates your 7-day rolling weight average.
+              Encrypted on-device. Updates your 7-day rolling weight average.
             </Text>
 
             <Text style={styles.inputLabel}>Body Weight (kg) *</Text>
@@ -1272,7 +1938,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
               onChangeText={setWeightInputStr}
               keyboardType="numeric"
               placeholder="e.g. 69.5"
-              placeholderTextColor="#64748B"
+              placeholderTextColor={theme.colors.textMuted}
             />
 
             <Text style={styles.inputLabel}>Body Fat % (Optional)</Text>
@@ -1283,7 +1949,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
               onChangeText={setBodyFatInputStr}
               keyboardType="numeric"
               placeholder="e.g. 18.0"
-              placeholderTextColor="#64748B"
+              placeholderTextColor={theme.colors.textMuted}
             />
 
             <Text style={styles.inputLabel}>Note (Optional)</Text>
@@ -1293,7 +1959,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
               value={weightNoteStr}
               onChangeText={setWeightNoteStr}
               placeholder="Morning fasted weigh-in"
-              placeholderTextColor="#64748B"
+              placeholderTextColor={theme.colors.textMuted}
             />
 
             {weightError ? (
@@ -1375,980 +2041,1270 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
           testID="wallet-key-management-modal"
           onRequestClose={handleCloseWalletKeyModal}
         >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>Embedded Wallet Key Management</Text>
-
-            <View style={styles.privateKeyWarningBox}>
-              <Text style={styles.warningTitle}>⚠️ SECURITY WARNING</Text>
-              <Text style={styles.warningText}>
-                Never share your private key. It never leaves this device&apos;s SecureStore. You may import this key into MetaMask to fund testnet gas on Arbitrum Sepolia.
+          <View style={styles.modalBackdrop}>
+            <View style={styles.modalCard}>
+              <Text style={styles.modalTitle}>
+                Embedded Wallet Key Management
               </Text>
-            </View>
 
-            <Text style={styles.walletSubLabel}>Reveal Private Key</Text>
-            {isModalKeyRevealed && exportedPrivateKey ? (
-              <View>
-                <Text
-                  selectable
-                  testID="wallet-key-revealed-value"
-                  accessibilityLabel="Exported Private Key"
-                  style={styles.walletKeyText}
-                >
-                  {exportedPrivateKey}
+              <View style={styles.privateKeyWarningBox}>
+                <Text style={styles.warningTitle}>⚠️ SECURITY WARNING</Text>
+                <Text style={styles.warningText}>
+                  Never share your private key. It stays inside this
+                  device&apos;s SecureStore. You may import this key into
+                  MetaMask to fund Arbitrum Sepolia testnet gas.
                 </Text>
-                <Pressable
-                  testID="wallet-key-copy-button"
-                  accessibilityRole="button"
-                  accessibilityLabel="Copy Private Key"
-                  style={({ pressed }) => [
-                    styles.walletCopyKeyBtn,
-                    pressed ? styles.btnPressed : null
-                  ]}
-                  onPress={() => {
-                    void copyTextToClipboard(exportedPrivateKey).then((copied) => {
-                      const msg = copied
-                        ? "Private Key copied to clipboard!"
-                        : "Private Key selected. Copy via keyboard or long press.";
-                      setWalletKeyModalFeedback(msg);
-                      setWalletFeedback(msg);
-                    });
-                  }}
-                >
-                  <Text style={styles.walletCopyKeyBtnText}>📋 Copy Private Key</Text>
-                </Pressable>
               </View>
-            ) : (
-              <Text style={styles.walletKeyMaskedText}>
-                ••••••••••••••••••••••••••••••••
-              </Text>
-            )}
 
-            <Pressable
-              testID="wallet-key-reveal-toggle"
-              accessibilityRole="button"
-              accessibilityLabel={
-                isModalKeyRevealed ? "Hide Private Key" : "Reveal Private Key"
-              }
-              disabled={isExportingKey}
-              style={({ pressed }) => [
-                styles.walletSecondaryBtn,
-                { marginTop: 8, marginBottom: 12 },
-                pressed ? styles.btnPressed : null
-              ]}
-              onPress={() => {
-                void handleToggleModalPrivateKey();
-              }}
-            >
-              <Text style={styles.walletSecondaryBtnText}>
-                {isExportingKey
-                  ? "Decrypting..."
-                  : isModalKeyRevealed
-                    ? "Hide Private Key"
-                    : "Reveal Private Key"}
-              </Text>
-            </Pressable>
+              <Text style={styles.walletSubLabel}>Reveal Private Key</Text>
+              {isModalKeyRevealed && exportedPrivateKey ? (
+                <View>
+                  <Text
+                    selectable
+                    testID="wallet-key-revealed-value"
+                    accessibilityLabel="Exported Private Key"
+                    style={styles.walletKeyText}
+                  >
+                    {exportedPrivateKey}
+                  </Text>
+                  <Pressable
+                    testID="wallet-key-copy-button"
+                    accessibilityRole="button"
+                    accessibilityLabel="Copy Private Key"
+                    style={({ pressed }) => [
+                      styles.walletCopyKeyBtn,
+                      pressed ? styles.btnPressed : null
+                    ]}
+                    onPress={() => {
+                      void copyTextToClipboard(exportedPrivateKey).then(
+                        (copied) => {
+                          const msg = copied
+                            ? "Private Key copied to clipboard!"
+                            : "Private Key selected. Copy via keyboard or long press.";
+                          setWalletKeyModalFeedback(msg);
+                          setWalletFeedback(msg);
+                        }
+                      );
+                    }}
+                  >
+                    <Text style={styles.walletCopyKeyBtnText}>
+                      Copy Private Key
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : (
+                <Text style={styles.walletKeyMaskedText}>
+                  ••••••••••••••••••••••••••••••••
+                </Text>
+              )}
 
-            <Text style={styles.walletSubLabel}>Import Private Key into SecureStore</Text>
-            <TextInput
-              testID="wallet-key-import-input"
-              accessibilityLabel="Import Private Key Input"
-              secureTextEntry={true}
-              style={styles.walletImportInput}
-              value={importKeyInput}
-              onChangeText={(text) => {
-                setImportKeyInput(text);
-                if (importKeyError) {
-                  setImportKeyError(null);
-                }
-              }}
-              placeholder="0x... (64 hex characters)"
-              placeholderTextColor="#64748B"
-              autoCapitalize="none"
-              autoCorrect={false}
-            />
-
-            {importKeyError ? (
-              <Text
-                testID="wallet-key-import-error"
-                style={styles.walletImportErrorText}
-              >
-                {importKeyError}
-              </Text>
-            ) : null}
-
-            {walletKeyModalFeedback ? (
-              <Text
-                testID="wallet-key-modal-feedback"
-                style={styles.walletFeedbackText}
-              >
-                {walletKeyModalFeedback}
-              </Text>
-            ) : null}
-
-            <View style={styles.modalBtnRow}>
               <Pressable
-                testID="wallet-key-import-submit"
+                testID="wallet-key-reveal-toggle"
                 accessibilityRole="button"
-                accessibilityLabel="Import Private Key"
-                disabled={isImportingKey}
-                style={[
-                  styles.saveWeightBtn,
-                  isImportingKey ? styles.saveWeightBtnDisabled : null
+                accessibilityLabel={
+                  isModalKeyRevealed ? "Hide Private Key" : "Reveal Private Key"
+                }
+                disabled={isExportingKey}
+                style={({ pressed }) => [
+                  styles.walletSecondaryBtn,
+                  { marginTop: 8, marginBottom: 14 },
+                  pressed ? styles.btnPressed : null
                 ]}
                 onPress={() => {
-                  void handleImportPrivateKeySubmit();
+                  void handleToggleModalPrivateKey();
                 }}
               >
-                <Text style={styles.saveWeightBtnText}>
-                  {isImportingKey ? "Importing..." : "Import Private Key"}
+                <Text style={styles.walletSecondaryBtnText}>
+                  {isExportingKey
+                    ? "Decrypting..."
+                    : isModalKeyRevealed
+                      ? "Hide Private Key"
+                      : "Reveal Private Key"}
                 </Text>
               </Pressable>
 
-              <Pressable
-                testID="wallet-key-modal-close"
-                accessibilityRole="button"
-                accessibilityLabel="Close Wallet Key Management Modal"
-                style={styles.cancelWeightBtn}
-                onPress={handleCloseWalletKeyModal}
-              >
-                <Text style={styles.cancelWeightBtnText}>Close</Text>
-              </Pressable>
+              <Text style={styles.walletSubLabel}>
+                Import Private Key into SecureStore
+              </Text>
+              <TextInput
+                testID="wallet-key-import-input"
+                accessibilityLabel="Import Private Key Input"
+                secureTextEntry={true}
+                style={styles.walletImportInput}
+                value={importKeyInput}
+                onChangeText={(text) => {
+                  setImportKeyInput(text);
+                  if (importKeyError) {
+                    setImportKeyError(null);
+                  }
+                }}
+                placeholder="0x... (64 hex characters)"
+                placeholderTextColor={theme.colors.textMuted}
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+
+              {importKeyError ? (
+                <Text
+                  testID="wallet-key-import-error"
+                  style={styles.walletImportErrorText}
+                >
+                  {importKeyError}
+                </Text>
+              ) : null}
+
+              {walletKeyModalFeedback ? (
+                <Text
+                  testID="wallet-key-modal-feedback"
+                  style={styles.walletFeedbackText}
+                >
+                  {walletKeyModalFeedback}
+                </Text>
+              ) : null}
+
+              <View style={styles.modalBtnRow}>
+                <Pressable
+                  testID="wallet-key-import-submit"
+                  accessibilityRole="button"
+                  accessibilityLabel="Import Private Key"
+                  disabled={isImportingKey}
+                  style={[
+                    styles.saveWeightBtn,
+                    isImportingKey ? styles.saveWeightBtnDisabled : null
+                  ]}
+                  onPress={() => {
+                    void handleImportPrivateKeySubmit();
+                  }}
+                >
+                  <Text style={styles.saveWeightBtnText}>
+                    {isImportingKey ? "Importing..." : "Import Private Key"}
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  testID="wallet-key-modal-close"
+                  accessibilityRole="button"
+                  accessibilityLabel="Close Wallet Key Management Modal"
+                  style={styles.cancelWeightBtn}
+                  onPress={handleCloseWalletKeyModal}
+                >
+                  <Text style={styles.cancelWeightBtnText}>Close</Text>
+                </Pressable>
+              </View>
             </View>
           </View>
-        </View>
         </Modal>
       ) : null}
     </ScrollView>
   );
 };
 
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: "#0B0F17"
-  },
-  scrollContent: {
-    padding: 16,
-    paddingBottom: 28
-  },
-  title: {
-    fontSize: 20,
-    fontWeight: "800",
-    color: "#F8FAFC",
-    marginBottom: 14
-  },
-  biWeeklyBanner: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    backgroundColor: "#1E293B",
-    borderRadius: 14,
-    padding: 14,
-    marginBottom: 14,
-    borderWidth: 1,
-    borderColor: "#38BDF8"
-  },
-  biWeeklyBannerTextCol: {
-    flex: 1,
-    marginRight: 10
-  },
-  biWeeklyBannerTag: {
-    fontSize: 10,
-    fontWeight: "800",
-    color: "#38BDF8",
-    letterSpacing: 0.5,
-    marginBottom: 2
-  },
-  biWeeklyBannerTitle: {
-    fontSize: 14,
-    fontWeight: "800",
-    color: "#F8FAFC"
-  },
-  biWeeklyBannerSub: {
-    fontSize: 11,
-    color: "#CBD5E1",
-    marginTop: 2
-  },
-  biWeeklyReviewBtn: {
-    backgroundColor: "#38BDF8",
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderRadius: 10
-  },
-  biWeeklyReviewBtnText: {
-    fontSize: 12,
-    fontWeight: "800",
-    color: "#082F49"
-  },
-  noticePill: {
-    backgroundColor: "#052E16",
-    borderRadius: 10,
-    padding: 10,
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: "#10B981"
-  },
-  noticePillText: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#A7F3D0"
-  },
-  ringCard: {
-    backgroundColor: "#161F30",
-    borderRadius: 16,
-    padding: 18,
-    marginBottom: 14,
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    alignItems: "center"
-  },
-  ringCardHeading: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#94A3B8",
-    textTransform: "uppercase",
-    marginBottom: 14,
-    letterSpacing: 0.5
-  },
-  ringWrapper: {
-    marginVertical: 4,
-    alignItems: "center",
-    justifyContent: "center"
-  },
-  outerGlowRing: {
-    width: 140,
-    height: 140,
-    borderRadius: 70,
-    borderWidth: 6,
-    borderColor: "#10B981",
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: "rgba(16, 185, 129, 0.08)"
-  },
-  innerGlowRing: {
-    width: 114,
-    height: 114,
-    borderRadius: 57,
-    backgroundColor: "#0B0F17",
-    borderWidth: 2,
-    borderColor: "rgba(16, 185, 129, 0.4)",
-    alignItems: "center",
-    justifyContent: "center"
-  },
-  ringFlameIcon: {
-    fontSize: 22
-  },
-  ringPercentText: {
-    fontSize: 22,
-    fontWeight: "900",
-    color: "#F8FAFC"
-  },
-  ringSubtext: {
-    fontSize: 10,
-    color: "#34D399",
-    fontWeight: "700",
-    textTransform: "uppercase"
-  },
-  ringStatsRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-around",
-    width: "100%",
-    marginTop: 16,
-    paddingTop: 14,
-    borderTopWidth: 1,
-    borderTopColor: "#1E293B"
-  },
-  ringStatItem: {
-    alignItems: "center",
-    flex: 1
-  },
-  ringStatValue: {
-    fontSize: 17,
-    fontWeight: "800",
-    color: "#F8FAFC"
-  },
-  ringStatLabel: {
-    fontSize: 11,
-    color: "#94A3B8",
-    marginTop: 2
-  },
-  ringDivider: {
-    width: 1,
-    height: 26,
-    backgroundColor: "#1E293B"
-  },
-  card: {
-    backgroundColor: "#161F30",
-    borderRadius: 14,
-    padding: 16,
-    marginBottom: 14,
-    borderWidth: 1,
-    borderColor: "#1E293B"
-  },
-  cardHeaderRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: 12
-  },
-  label: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: "#94A3B8",
-    textTransform: "uppercase",
-    letterSpacing: 0.5
-  },
-  cycleTagText: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: "#38BDF8"
-  },
-  weightMetricsRow: {
-    flexDirection: "row",
-    gap: 8,
-    marginBottom: 12
-  },
-  weightMetricBox: {
-    flex: 1,
-    backgroundColor: "#0F172A",
-    borderRadius: 10,
-    padding: 10,
-    alignItems: "center"
-  },
-  weightMetricLabel: {
-    fontSize: 10,
-    color: "#94A3B8",
-    marginBottom: 2
-  },
-  weightMetricVal: {
-    fontSize: 14,
-    fontWeight: "800",
-    color: "#F8FAFC"
-  },
-  weightSavedNotice: {
-    fontSize: 11,
-    color: "#10B981",
-    fontWeight: "600",
-    marginBottom: 10
-  },
-  adaptationGuardBox: {
-    backgroundColor: "#0F172A",
-    borderRadius: 10,
-    padding: 10,
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    marginBottom: 10
-  },
-  adaptationGuardTag: {
-    fontSize: 11,
-    fontWeight: "800",
-    color: "#38BDF8",
-    marginBottom: 3
-  },
-  adaptationGuardMetric: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: "#E2E8F0",
-    marginBottom: 3
-  },
-  adaptationGuardText: {
-    fontSize: 11,
-    color: "#94A3B8",
-    lineHeight: 16
-  },
-  weightActionsRow: {
-    flexDirection: "row",
-    gap: 8
-  },
-  logWeightPrimaryBtn: {
-    flex: 1,
-    backgroundColor: "#10B981",
-    paddingVertical: 11,
-    borderRadius: 10,
-    alignItems: "center"
-  },
-  logWeightPrimaryBtnText: {
-    fontSize: 12,
-    fontWeight: "800",
-    color: "#052E16"
-  },
-  openReviewSecondaryBtn: {
-    flex: 1,
-    backgroundColor: "#0F172A",
-    paddingVertical: 11,
-    borderRadius: 10,
-    alignItems: "center",
-    borderWidth: 1,
-    borderColor: "#38BDF8"
-  },
-  openReviewSecondaryBtnDisabled: {
-    borderColor: "#334155",
-    opacity: 0.55
-  },
-  openReviewSecondaryBtnText: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#38BDF8"
-  },
-  openReviewSecondaryBtnTextDisabled: {
-    color: "#64748B"
-  },
-  streakIndicator: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#F97316"
-  },
-  consistencyRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    paddingTop: 4
-  },
-  dayColumn: {
-    alignItems: "center",
-    gap: 6
-  },
-  dayLabel: {
-    fontSize: 11,
-    fontWeight: "600",
-    color: "#64748B"
-  },
-  todayLabel: {
-    color: "#38BDF8",
-    fontWeight: "800"
-  },
-  dayDot: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    alignItems: "center",
-    justifyContent: "center"
-  },
-  dayDotCompleted: {
-    backgroundColor: "rgba(249, 115, 22, 0.18)",
-    borderWidth: 1,
-    borderColor: "rgba(249, 115, 22, 0.5)"
-  },
-  dayDotMissed: {
-    backgroundColor: "#0F172A",
-    borderWidth: 1,
-    borderColor: "#1E293B"
-  },
-  todayDotBorder: {
-    borderWidth: 2,
-    borderColor: "#38BDF8"
-  },
-  dayDotIcon: {
-    fontSize: 14,
-    color: "#94A3B8"
-  },
-  adaptiveBadgePill: {
-    backgroundColor: "rgba(251, 191, 36, 0.14)",
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: "rgba(251, 191, 36, 0.4)"
-  },
-  adaptiveBadgeText: {
-    fontSize: 10,
-    fontWeight: "700",
-    color: "#FBBF24"
-  },
-  standardBadgePill: {
-    backgroundColor: "rgba(56, 189, 248, 0.14)",
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: "rgba(56, 189, 248, 0.4)"
-  },
-  standardBadgeText: {
-    fontSize: 10,
-    fontWeight: "700",
-    color: "#38BDF8"
-  },
-  metricValue: {
-    fontSize: 20,
-    fontWeight: "800",
-    color: "#38BDF8"
-  },
-  fatigueBadge: {
-    marginTop: 8,
-    fontSize: 12,
-    color: "#FBBF24",
-    lineHeight: 17
-  },
-  standardSubtext: {
-    marginTop: 6,
-    fontSize: 12,
-    color: "#94A3B8"
-  },
-  perksCard: {
-    backgroundColor: "#161F30",
-    borderRadius: 14,
-    padding: 16,
-    marginBottom: 14,
-    borderWidth: 1,
-    borderColor: "#38BDF8"
-  },
-  perksHeader: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: 8
-  },
-  perksTitleGroup: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10
-  },
-  perksIcon: {
-    fontSize: 24
-  },
-  perksTitle: {
-    fontSize: 16,
-    fontWeight: "800",
-    color: "#F8FAFC"
-  },
-  perksSubtitle: {
-    fontSize: 12,
-    fontWeight: "600",
-    color: "#38BDF8"
-  },
-  perksDesc: {
-    fontSize: 12,
-    color: "#94A3B8",
-    lineHeight: 18,
-    marginBottom: 12
-  },
-  openPerksBtn: {
-    backgroundColor: "#38BDF8",
-    paddingVertical: 12,
-    borderRadius: 10,
-    alignItems: "center"
-  },
-  btnPressed: {
-    opacity: 0.85
-  },
-  openPerksBtnText: {
-    fontSize: 13,
-    fontWeight: "800",
-    color: "#082F49"
-  },
-  proofBadgeTag: {
-    fontSize: 10,
-    fontWeight: "700",
-    color: "#34D399",
-    backgroundColor: "rgba(16, 185, 129, 0.14)",
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6
-  },
-  proofCommitmentBox: {
-    backgroundColor: "#0F172A",
-    borderRadius: 10,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: "#1E293B"
-  },
-  proofStatusRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    marginBottom: 8,
-    gap: 6
-  },
-  proofDot: {
-    fontSize: 10,
-    color: "#10B981"
-  },
-  proofStatus: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#E2E8F0",
-    flex: 1
-  },
-  proofStreakBadge: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: "#34D399"
-  },
-  hashLabel: {
-    fontSize: 10,
-    color: "#64748B",
-    marginBottom: 3
-  },
-  hashText: {
-    fontSize: 12,
-    fontFamily: "monospace",
-    color: "#38BDF8",
-    marginBottom: 8
-  },
-  proofAuditNotice: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: "#10B981"
-  },
-  emptyProofBox: {
-    backgroundColor: "#0F172A",
-    borderRadius: 10,
-    padding: 14,
-    alignItems: "center"
-  },
-  emptyProofText: {
-    fontSize: 13,
-    fontWeight: "600",
-    color: "#94A3B8"
-  },
-  emptyProofSub: {
-    fontSize: 11,
-    color: "#64748B",
-    marginTop: 4
-  },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: "rgba(2, 6, 23, 0.85)",
-    justifyContent: "center",
-    alignItems: "center",
-    padding: 18
-  },
-  modalCard: {
-    width: "100%",
-    maxWidth: 380,
-    backgroundColor: "#161F30",
-    borderRadius: 18,
-    padding: 18,
-    borderWidth: 1,
-    borderColor: "#334155"
-  },
-  modalTitle: {
-    fontSize: 18,
-    fontWeight: "800",
-    color: "#F8FAFC",
-    marginBottom: 4
-  },
-  modalSubtitle: {
-    fontSize: 12,
-    color: "#94A3B8",
-    marginBottom: 14,
-    lineHeight: 17
-  },
-  inputLabel: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#CBD5E1",
-    marginBottom: 6
-  },
-  textInput: {
-    backgroundColor: "#0F172A",
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: "#334155",
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    color: "#F8FAFC",
-    fontSize: 14,
-    marginBottom: 12
-  },
-  errorText: {
-    fontSize: 12,
-    color: "#F87171",
-    marginBottom: 10,
-    fontWeight: "600"
-  },
-  modalBtnRow: {
-    flexDirection: "row",
-    gap: 8,
-    marginTop: 4
-  },
-  saveWeightBtn: {
-    flex: 1,
-    backgroundColor: "#10B981",
-    paddingVertical: 12,
-    borderRadius: 10,
-    alignItems: "center"
-  },
-  saveWeightBtnDisabled: {
-    opacity: 0.6
-  },
-  saveWeightBtnText: {
-    fontSize: 13,
-    fontWeight: "800",
-    color: "#052E16"
-  },
-  cancelWeightBtn: {
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderRadius: 10,
-    backgroundColor: "#1E293B",
-    alignItems: "center"
-  },
-  cancelWeightBtnText: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: "#CBD5E1"
-  },
-  walletBadgeTag: {
-    fontSize: 10,
-    fontWeight: "800",
-    color: "#38BDF8",
-    backgroundColor: "#0C4A6E",
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-    overflow: "hidden"
-  },
-  walletDescription: {
-    fontSize: 12,
-    color: "#94A3B8",
-    lineHeight: 17,
-    marginBottom: 12
-  },
-  walletAddressBox: {
-    backgroundColor: "#0A101D",
-    borderRadius: 10,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    marginBottom: 8
-  },
-  walletSubLabel: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: "#64748B",
-    marginBottom: 4,
-    textTransform: "uppercase"
-  },
-  walletAddressText: {
-    fontFamily: "monospace",
-    fontSize: 12,
-    color: "#38BDF8",
-    marginBottom: 10
-  },
-  walletBtnRow: {
-    flexDirection: "row",
-    gap: 8,
-    marginTop: 4
-  },
-  walletActionBtn: {
-    flex: 1,
-    backgroundColor: "#0284C7",
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    borderRadius: 8,
-    alignItems: "center"
-  },
-  walletActionBtnText: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#FFFFFF"
-  },
-  walletSecondaryBtn: {
-    flex: 1,
-    backgroundColor: "#1E293B",
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    borderRadius: 8,
-    alignItems: "center",
-    borderWidth: 1,
-    borderColor: "#334155"
-  },
-  walletSecondaryBtnText: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#E2E8F0"
-  },
-  privateKeyWarningBox: {
-    backgroundColor: "#2A1215",
-    borderRadius: 10,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: "#7F1D1D",
-    marginTop: 8,
-    marginBottom: 8
-  },
-  warningTitle: {
-    fontSize: 12,
-    fontWeight: "900",
-    color: "#F87171",
-    marginBottom: 4
-  },
-  warningText: {
-    fontSize: 11,
-    color: "#FCA5A5",
-    lineHeight: 16,
-    marginBottom: 8
-  },
-  walletKeyText: {
-    fontFamily: "monospace",
-    fontSize: 11,
-    color: "#FCD34D",
-    backgroundColor: "#1C1917",
-    padding: 8,
-    borderRadius: 6,
-    marginBottom: 8
-  },
-  walletCopyKeyBtn: {
-    backgroundColor: "#DC2626",
-    paddingVertical: 8,
-    borderRadius: 8,
-    alignItems: "center"
-  },
-  walletCopyKeyBtnText: {
-    fontSize: 12,
-    fontWeight: "800",
-    color: "#FFFFFF"
-  },
-  walletFeedbackText: {
-    fontSize: 12,
-    fontWeight: "600",
-    color: "#34D399",
-    marginTop: 6,
-    marginBottom: 4
-  },
-  balancesRow: {
-    flexDirection: "row",
-    gap: 8,
-    marginBottom: 10
-  },
-  balanceBox: {
-    flex: 1,
-    backgroundColor: "#0A101D",
-    borderRadius: 10,
-    padding: 10,
-    borderWidth: 1,
-    borderColor: "#1E293B"
-  },
-  balanceLabel: {
-    fontSize: 10,
-    fontWeight: "700",
-    color: "#94A3B8",
-    textTransform: "uppercase",
-    marginBottom: 3
-  },
-  balanceValue: {
-    fontSize: 14,
-    fontWeight: "800",
-    color: "#F8FAFC"
-  },
-  mismatchBanner: {
-    backgroundColor: "#2A1215",
-    borderRadius: 10,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: "#EF4444",
-    marginBottom: 10
-  },
-  mismatchTitle: {
-    fontSize: 12,
-    fontWeight: "800",
-    color: "#FCA5A5",
-    marginBottom: 4
-  },
-  mismatchBody: {
-    fontSize: 11,
-    color: "#FECACA",
-    lineHeight: 16,
-    marginBottom: 8
-  },
-  mismatchBtn: {
-    backgroundColor: "#EF4444",
-    borderRadius: 8,
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    alignItems: "center"
-  },
-  mismatchBtnText: {
-    fontSize: 12,
-    fontWeight: "800",
-    color: "#FFFFFF"
-  },
-  lowGasBanner: {
-    backgroundColor: "#2A1E05",
-    borderRadius: 10,
-    padding: 10,
-    borderWidth: 1,
-    borderColor: "#F59E0B",
-    marginBottom: 10
-  },
-  lowGasTitle: {
-    fontSize: 12,
-    fontWeight: "800",
-    color: "#FCD34D",
-    marginBottom: 3
-  },
-  lowGasBody: {
-    fontSize: 11,
-    color: "#FDE68A",
-    lineHeight: 16
-  },
-  walletKeyMaskedText: {
-    fontFamily: "monospace",
-    fontSize: 12,
-    color: "#94A3B8",
-    backgroundColor: "#0A101D",
-    padding: 8,
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    marginBottom: 4
-  },
-  walletImportInput: {
-    backgroundColor: "#0A101D",
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: "#334155",
-    color: "#F8FAFC",
-    fontFamily: "monospace",
-    fontSize: 12,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    marginBottom: 6
-  },
-  walletImportErrorText: {
-    fontSize: 12,
-    fontWeight: "600",
-    color: "#F87171",
-    marginBottom: 6
-  },
-  explorerLinkBtn: {
-    marginTop: 8,
-    paddingVertical: 8,
-    alignItems: "center"
-  },
-  explorerLinkText: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#38BDF8",
-    textDecorationLine: "underline"
-  },
-  governanceBtn: {
-    backgroundColor: "#1E293B",
-    borderRadius: 10,
-    paddingVertical: 12,
-    paddingHorizontal: 14,
-    alignItems: "center",
-    borderWidth: 1,
-    borderColor: "#38BDF8"
-  },
-  governanceBtnText: {
-    fontSize: 13,
-    fontWeight: "800",
-    color: "#38BDF8"
-  },
-  signOutBtn: {
-    backgroundColor: "#2A1215",
-    borderRadius: 10,
-    paddingVertical: 11,
-    paddingHorizontal: 14,
-    alignItems: "center",
-    borderWidth: 1,
-    borderColor: "#EF4444"
-  },
-  signOutBtnText: {
-    fontSize: 13,
-    fontWeight: "800",
-    color: "#FCA5A5"
-  }
-});
+function createStyles(theme: ThemeTokens) {
+  const { colors, radii, shadows, typography } = theme;
+  return StyleSheet.create({
+    container: {
+      flex: 1,
+      backgroundColor: colors.bg
+    },
+    scrollContent: {
+      padding: 16,
+      paddingBottom: 32
+    },
+    screenHeader: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      marginBottom: 14,
+      gap: 8
+    },
+    title: {
+      fontSize: 22,
+      fontWeight: "800",
+      color: colors.textPrimary,
+      letterSpacing: -0.4
+    },
+    cycleHeaderPill: {
+      backgroundColor: colors.accentSoft,
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: radii.pill
+    },
+    cycleHeaderPillText: {
+      ...typography.tabularNums,
+      fontSize: 11,
+      fontWeight: "700",
+      color: colors.accent
+    },
+    biWeeklyBanner: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      backgroundColor: colors.surface,
+      borderRadius: radii.lg,
+      padding: 14,
+      marginBottom: 14,
+      borderWidth: 1.5,
+      borderColor: colors.accent,
+      ...shadows.card
+    },
+    biWeeklyBannerTextCol: {
+      flex: 1,
+      marginRight: 10
+    },
+    biWeeklyBannerTag: {
+      fontSize: 10,
+      fontWeight: "700",
+      color: colors.accent,
+      letterSpacing: 0.5,
+      marginBottom: 2
+    },
+    biWeeklyBannerTitle: {
+      fontSize: 15,
+      fontWeight: "800",
+      color: colors.textPrimary
+    },
+    biWeeklyBannerSub: {
+      fontSize: 12,
+      color: colors.textSecondary,
+      marginTop: 2,
+      lineHeight: 17
+    },
+    biWeeklyReviewBtn: {
+      backgroundColor: colors.accent,
+      paddingHorizontal: 14,
+      paddingVertical: 10,
+      borderRadius: radii.md
+    },
+    biWeeklyReviewBtnText: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.accentText
+    },
+    noticePill: {
+      backgroundColor: colors.successSoft,
+      borderRadius: radii.md,
+      padding: 12,
+      marginBottom: 12
+    },
+    noticePillText: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.success
+    },
+    heroCard: {
+      backgroundColor: colors.surface,
+      borderRadius: radii.lg,
+      padding: 16,
+      marginBottom: 14,
+      borderWidth: 1,
+      borderColor: colors.border,
+      ...shadows.card
+    },
+    heroTopRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 14
+    },
+    ringCompactWrap: {
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    outerGlowRing: {
+      width: 108,
+      height: 108,
+      borderRadius: 54,
+      borderWidth: 6,
+      borderColor: colors.accent,
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: colors.accentSoft
+    },
+    outerGlowRingComplete: {
+      borderColor: colors.success,
+      backgroundColor: colors.successSoft
+    },
+    innerGlowRing: {
+      width: 88,
+      height: 88,
+      borderRadius: 44,
+      backgroundColor: colors.surface,
+      alignItems: "center",
+      justifyContent: "center",
+      paddingHorizontal: 4
+    },
+    ringPercentText: {
+      ...typography.tabularNums,
+      fontSize: 21,
+      fontWeight: "800",
+      color: colors.textPrimary
+    },
+    ringSubtext: {
+      fontSize: 9,
+      color: colors.accent,
+      fontWeight: "700",
+      textTransform: "uppercase",
+      textAlign: "center",
+      marginTop: 2
+    },
+    heroStatsGrid: {
+      flex: 1,
+      flexDirection: "row",
+      flexWrap: "wrap",
+      gap: 8
+    },
+    heroStatTile: {
+      width: "47%",
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.md,
+      paddingVertical: 8,
+      paddingHorizontal: 10
+    },
+    heroStatLabel: {
+      fontSize: 10,
+      fontWeight: "600",
+      color: colors.textMuted,
+      marginBottom: 2
+    },
+    heroStatValue: {
+      ...typography.tabularNums,
+      fontSize: 14,
+      fontWeight: "800",
+      color: colors.textPrimary
+    },
+    heroStatStreak: {
+      color: colors.streak
+    },
+    heroStatAccent: {
+      color: colors.accent
+    },
+    ringStatsRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-around",
+      width: "100%",
+      marginTop: 14,
+      paddingTop: 12,
+      borderTopWidth: 1,
+      borderTopColor: colors.border
+    },
+    ringStatItem: {
+      alignItems: "center",
+      flex: 1
+    },
+    ringStatValue: {
+      ...typography.tabularNums,
+      fontSize: 15,
+      fontWeight: "800",
+      color: colors.textPrimary
+    },
+    ringStatLabel: {
+      fontSize: 11,
+      color: colors.textMuted,
+      marginTop: 2
+    },
+    ringDivider: {
+      width: 1,
+      height: 24,
+      backgroundColor: colors.border
+    },
+    card: {
+      backgroundColor: colors.surface,
+      borderRadius: radii.lg,
+      padding: 16,
+      marginBottom: 14,
+      borderWidth: 1,
+      borderColor: colors.border,
+      ...shadows.card
+    },
+    cardHeaderRow: {
+      flexDirection: "row",
+      flexWrap: "wrap",
+      justifyContent: "space-between",
+      alignItems: "center",
+      marginBottom: 12,
+      rowGap: 6,
+      columnGap: 8
+    },
+    label: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.textMuted,
+      textTransform: "uppercase",
+      letterSpacing: 0.5,
+      flexShrink: 1
+    },
+    trendDeltaPill: {
+      paddingHorizontal: 9,
+      paddingVertical: 4,
+      borderRadius: radii.pill
+    },
+    trendDeltaNeutral: {
+      backgroundColor: colors.surfaceMuted
+    },
+    trendDeltaActive: {
+      backgroundColor: colors.accentSoft
+    },
+    trendDeltaText: {
+      ...typography.tabularNums,
+      fontSize: 11,
+      fontWeight: "700"
+    },
+    trendDeltaTextNeutral: {
+      color: colors.textSecondary
+    },
+    trendDeltaTextActive: {
+      color: colors.accent
+    },
+    weightSummaryAnchor: {
+      marginBottom: 12
+    },
+    weightMetricsRow: {
+      flexDirection: "row",
+      gap: 8
+    },
+    weightMetricBox: {
+      flex: 1,
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.md,
+      padding: 10,
+      alignItems: "center"
+    },
+    weightMetricLabel: {
+      fontSize: 10,
+      fontWeight: "600",
+      color: colors.textMuted,
+      marginBottom: 3
+    },
+    weightMetricVal: {
+      ...typography.tabularNums,
+      fontSize: 14,
+      fontWeight: "800",
+      color: colors.textPrimary
+    },
+    weightSavedRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 6,
+      backgroundColor: colors.successSoft,
+      borderRadius: radii.sm,
+      paddingHorizontal: 10,
+      paddingVertical: 7,
+      marginBottom: 10
+    },
+    weightSavedNotice: {
+      flex: 1,
+      fontSize: 11,
+      color: colors.success,
+      fontWeight: "600"
+    },
+    adaptationGuardBox: {
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.md,
+      padding: 11,
+      marginBottom: 12
+    },
+    adaptationGuardTag: {
+      fontSize: 11,
+      fontWeight: "700",
+      color: colors.accent,
+      marginBottom: 3
+    },
+    adaptationGuardMetric: {
+      ...typography.tabularNums,
+      fontSize: 11,
+      fontWeight: "700",
+      color: colors.textPrimary,
+      marginBottom: 3
+    },
+    adaptationGuardText: {
+      fontSize: 11,
+      color: colors.textSecondary,
+      lineHeight: 16
+    },
+    weightActionsRow: {
+      flexDirection: "row",
+      gap: 8
+    },
+    logWeightPrimaryBtn: {
+      flex: 1,
+      backgroundColor: colors.accent,
+      minHeight: 42,
+      paddingVertical: 10,
+      paddingHorizontal: 12,
+      borderRadius: radii.md,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    logWeightPrimaryBtnText: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.accentText
+    },
+    openReviewSecondaryBtn: {
+      backgroundColor: colors.surface,
+      minHeight: 42,
+      paddingVertical: 10,
+      paddingHorizontal: 14,
+      borderRadius: radii.md,
+      alignItems: "center",
+      justifyContent: "center",
+      borderWidth: 1,
+      borderColor: colors.accent
+    },
+    openReviewSecondaryBtnDisabled: {
+      backgroundColor: colors.surfaceMuted,
+      borderColor: colors.borderStrong
+    },
+    openReviewSecondaryBtnText: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.accent
+    },
+    openReviewSecondaryBtnTextDisabled: {
+      color: colors.textSecondary
+    },
+    cadenceHeaderRowPrimary: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: 8,
+      marginBottom: 8
+    },
+    cadenceHeaderTitle: {
+      flex: 1,
+      flexShrink: 1
+    },
+    cadenceHeaderRowMeta: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      flexWrap: "wrap",
+      gap: 8,
+      marginBottom: 10
+    },
+    streakBadgeRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 4,
+      flexShrink: 0
+    },
+    streakIndicator: {
+      ...typography.tabularNums,
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.streak
+    },
+    cadenceTogglePill: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 3,
+      minWidth: 68,
+      flexShrink: 0,
+      backgroundColor: colors.accentSoft,
+      paddingHorizontal: 9,
+      paddingVertical: 4,
+      borderRadius: radii.pill
+    },
+    cadenceToggleText: {
+      fontSize: 11,
+      fontWeight: "700",
+      color: colors.accent
+    },
+    cycleStartSubRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 5,
+      backgroundColor: colors.surfaceMuted,
+      paddingHorizontal: 9,
+      paddingVertical: 4,
+      borderRadius: radii.pill
+    },
+    cycleStartSubText: {
+      ...typography.tabularNums,
+      fontSize: 11,
+      fontWeight: "600",
+      color: colors.textSecondary
+    },
+    consistencyRow: {
+      flexDirection: "row",
+      justifyContent: "space-between",
+      paddingTop: 2
+    },
+    dayColumn: {
+      flex: 1,
+      alignItems: "center",
+      gap: 5
+    },
+    dayLabel: {
+      fontSize: 11,
+      fontWeight: "600",
+      color: colors.textMuted
+    },
+    todayLabel: {
+      color: colors.accent,
+      fontWeight: "800"
+    },
+    dayDot: {
+      width: 34,
+      height: 34,
+      borderRadius: 17,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    dayDotCompleted: {
+      backgroundColor: colors.streakSoft,
+      borderWidth: 1,
+      borderColor: colors.streak
+    },
+    dayDotMissed: {
+      backgroundColor: colors.surfaceMuted,
+      borderWidth: 1,
+      borderColor: colors.border
+    },
+    dayDotCycleStart: {
+      borderWidth: 1.5,
+      borderColor: colors.accent
+    },
+    todayDotBorder: {
+      borderWidth: 2,
+      borderColor: colors.accent
+    },
+    dayDotFuture: {
+      opacity: 0.48
+    },
+    dayDotNumber: {
+      ...typography.tabularNums,
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.textPrimary
+    },
+    dayDotNumberToday: {
+      color: colors.accent,
+      fontWeight: "800"
+    },
+    dayDotNumberFuture: {
+      color: colors.textMuted
+    },
+    cycleStartCellTag: {
+      fontSize: 9,
+      fontWeight: "700",
+      color: colors.accent,
+      textTransform: "uppercase",
+      letterSpacing: 0.3
+    },
+    cycleStartCellSpacer: {
+      height: 12
+    },
+    monthNavRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      marginBottom: 10
+    },
+    monthNavBtn: {
+      width: 30,
+      height: 30,
+      borderRadius: radii.pill,
+      backgroundColor: colors.surfaceMuted,
+      borderWidth: 1,
+      borderColor: colors.border,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    monthNavLabel: {
+      fontSize: 13,
+      fontWeight: "700",
+      color: colors.textPrimary
+    },
+    monthWeekdayHeaderRow: {
+      flexDirection: "row",
+      marginBottom: 6
+    },
+    monthWeekdayHeaderText: {
+      flex: 1,
+      textAlign: "center",
+      fontSize: 10,
+      fontWeight: "700",
+      color: colors.textMuted
+    },
+    monthWeekRow: {
+      flexDirection: "row",
+      marginBottom: 4
+    },
+    monthDayCell: {
+      flex: 1,
+      alignItems: "center",
+      gap: 2
+    },
+    monthDayDot: {
+      width: 30,
+      height: 30,
+      borderRadius: 15,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    monthDayOutOfMonth: {
+      opacity: 0.32
+    },
+    monthDayNumber: {
+      ...typography.tabularNums,
+      fontSize: 11,
+      fontWeight: "600",
+      color: colors.textPrimary
+    },
+    cycleStartDotIndicator: {
+      width: 5,
+      height: 5,
+      borderRadius: 2.5,
+      backgroundColor: colors.accent
+    },
+    cycleStartDotSpacer: {
+      height: 5
+    },
+    adaptiveBadgePill: {
+      backgroundColor: colors.warningSoft,
+      paddingHorizontal: 9,
+      paddingVertical: 4,
+      borderRadius: radii.pill,
+      flexShrink: 0,
+      maxWidth: "100%"
+    },
+    adaptiveBadgeText: {
+      fontSize: 11,
+      fontWeight: "700",
+      color: colors.warning
+    },
+    standardBadgePill: {
+      backgroundColor: colors.accentSoft,
+      paddingHorizontal: 9,
+      paddingVertical: 4,
+      borderRadius: radii.pill,
+      flexShrink: 0,
+      maxWidth: "100%"
+    },
+    standardBadgeText: {
+      fontSize: 11,
+      fontWeight: "700",
+      color: colors.accent
+    },
+    metricValue: {
+      ...typography.tabularNums,
+      fontSize: 20,
+      fontWeight: "800",
+      color: colors.textPrimary
+    },
+    fatigueBadge: {
+      marginTop: 6,
+      fontSize: 12,
+      color: colors.warning,
+      lineHeight: 17,
+      fontWeight: "600"
+    },
+    standardSubtext: {
+      marginTop: 5,
+      fontSize: 12,
+      color: colors.textSecondary
+    },
+    perksTitleGroup: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 10
+    },
+    perksIconWrap: {
+      width: 36,
+      height: 36,
+      borderRadius: radii.md,
+      backgroundColor: colors.accentSoft,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    perksTitle: {
+      fontSize: 15,
+      fontWeight: "700",
+      color: colors.textPrimary
+    },
+    perksSubtitle: {
+      ...typography.tabularNums,
+      fontSize: 12,
+      fontWeight: "600",
+      color: colors.accent
+    },
+    perksDesc: {
+      fontSize: 12,
+      color: colors.textSecondary,
+      lineHeight: 18
+    },
+    openPerksBtn: {
+      backgroundColor: colors.accentSoft,
+      paddingVertical: 8,
+      paddingHorizontal: 14,
+      borderRadius: radii.pill
+    },
+    btnPressed: {
+      opacity: 0.78
+    },
+    openPerksBtnText: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.accent
+    },
+    proofBadgeTag: {
+      fontSize: 10,
+      fontWeight: "700",
+      color: colors.success,
+      backgroundColor: colors.successSoft,
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+      borderRadius: radii.pill
+    },
+    proofCommitmentBox: {
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.md,
+      padding: 12
+    },
+    proofStatusRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      marginBottom: 8,
+      gap: 6
+    },
+    proofStatus: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.textPrimary,
+      flex: 1
+    },
+    proofStreakBadge: {
+      ...typography.tabularNums,
+      fontSize: 11,
+      fontWeight: "700",
+      color: colors.success
+    },
+    hashLabel: {
+      fontSize: 10,
+      fontWeight: "600",
+      color: colors.textMuted,
+      marginBottom: 2
+    },
+    hashText: {
+      fontSize: 11,
+      fontFamily: "monospace",
+      color: colors.textPrimary,
+      marginBottom: 6
+    },
+    proofAuditNotice: {
+      fontSize: 11,
+      fontWeight: "600",
+      color: colors.success,
+      marginTop: 2
+    },
+    emptyProofBox: {
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.md,
+      padding: 14,
+      alignItems: "center"
+    },
+    emptyProofText: {
+      fontSize: 13,
+      fontWeight: "600",
+      color: colors.textPrimary
+    },
+    emptyProofSub: {
+      fontSize: 12,
+      color: colors.textSecondary,
+      marginTop: 4,
+      textAlign: "center"
+    },
+    modalBackdrop: {
+      flex: 1,
+      backgroundColor: colors.overlay,
+      justifyContent: "center",
+      alignItems: "center",
+      padding: 18
+    },
+    modalCard: {
+      width: "100%",
+      maxWidth: 390,
+      backgroundColor: colors.surface,
+      borderRadius: radii.xl,
+      padding: 20,
+      borderWidth: 1,
+      borderColor: colors.border,
+      ...shadows.modal
+    },
+    modalTitle: {
+      fontSize: 18,
+      fontWeight: "800",
+      color: colors.textPrimary,
+      marginBottom: 4
+    },
+    modalSubtitle: {
+      fontSize: 12,
+      color: colors.textSecondary,
+      marginBottom: 14,
+      lineHeight: 17
+    },
+    inputLabel: {
+      fontSize: 12,
+      fontWeight: "600",
+      color: colors.textSecondary,
+      marginBottom: 6
+    },
+    textInput: {
+      ...typography.tabularNums,
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.md,
+      borderWidth: 1,
+      borderColor: colors.border,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+      color: colors.textPrimary,
+      fontSize: 14,
+      marginBottom: 12
+    },
+    errorText: {
+      fontSize: 12,
+      color: colors.danger,
+      marginBottom: 10,
+      fontWeight: "600"
+    },
+    modalBtnRow: {
+      flexDirection: "row",
+      gap: 8,
+      marginTop: 6
+    },
+    saveWeightBtn: {
+      flex: 1,
+      backgroundColor: colors.accent,
+      minHeight: 44,
+      paddingVertical: 11,
+      borderRadius: radii.md,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    saveWeightBtnDisabled: {
+      opacity: 0.55
+    },
+    saveWeightBtnText: {
+      fontSize: 13,
+      fontWeight: "700",
+      color: colors.accentText
+    },
+    cancelWeightBtn: {
+      paddingHorizontal: 16,
+      minHeight: 44,
+      paddingVertical: 11,
+      borderRadius: radii.md,
+      backgroundColor: colors.surfaceMuted,
+      borderWidth: 1,
+      borderColor: colors.border,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    cancelWeightBtnText: {
+      fontSize: 13,
+      fontWeight: "700",
+      color: colors.textPrimary
+    },
+    walletBadgePill: {
+      backgroundColor: colors.accentSoft,
+      paddingHorizontal: 9,
+      paddingVertical: 4,
+      borderRadius: radii.pill
+    },
+    walletBadgeTag: {
+      fontSize: 10,
+      fontWeight: "700",
+      color: colors.accent
+    },
+    walletDescription: {
+      fontSize: 12,
+      color: colors.textSecondary,
+      lineHeight: 18,
+      marginBottom: 12
+    },
+    walletAddressBox: {
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.md,
+      padding: 12,
+      marginBottom: 6
+    },
+    walletSubLabel: {
+      fontSize: 10,
+      fontWeight: "700",
+      color: colors.textMuted,
+      marginBottom: 4,
+      textTransform: "uppercase",
+      letterSpacing: 0.4
+    },
+    walletAddressText: {
+      fontFamily: "monospace",
+      fontSize: 12,
+      color: colors.textPrimary,
+      marginBottom: 10
+    },
+    walletBtnRow: {
+      flexDirection: "row",
+      gap: 8
+    },
+    walletActionBtn: {
+      flex: 1,
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 6,
+      backgroundColor: colors.accent,
+      paddingVertical: 9,
+      paddingHorizontal: 10,
+      borderRadius: radii.sm
+    },
+    walletActionBtnText: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.accentText
+    },
+    walletSecondaryBtn: {
+      flex: 1,
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 6,
+      backgroundColor: colors.surface,
+      paddingVertical: 9,
+      paddingHorizontal: 10,
+      borderRadius: radii.sm,
+      borderWidth: 1,
+      borderColor: colors.borderStrong
+    },
+    walletSecondaryBtnText: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.textPrimary
+    },
+    privateKeyWarningBox: {
+      backgroundColor: colors.dangerSoft,
+      borderRadius: radii.md,
+      padding: 12,
+      borderWidth: 1,
+      borderColor: colors.danger,
+      marginTop: 8,
+      marginBottom: 12
+    },
+    warningTitle: {
+      fontSize: 12,
+      fontWeight: "800",
+      color: colors.danger,
+      marginBottom: 4
+    },
+    warningText: {
+      fontSize: 11,
+      color: colors.danger,
+      lineHeight: 16
+    },
+    walletKeyText: {
+      fontFamily: "monospace",
+      fontSize: 11,
+      color: colors.textPrimary,
+      backgroundColor: colors.surfaceMuted,
+      padding: 10,
+      borderRadius: radii.sm,
+      marginBottom: 8
+    },
+    walletCopyKeyBtn: {
+      backgroundColor: colors.danger,
+      paddingVertical: 9,
+      borderRadius: radii.sm,
+      alignItems: "center"
+    },
+    walletCopyKeyBtnText: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: "#FFFFFF"
+    },
+    walletFeedbackText: {
+      fontSize: 12,
+      fontWeight: "600",
+      color: colors.success,
+      marginTop: 6,
+      marginBottom: 4
+    },
+    lastTxWrap: {
+      marginTop: 8
+    },
+    walletSummaryAnchor: {
+      marginBottom: 10
+    },
+    balancesRow: {
+      flexDirection: "row",
+      gap: 8
+    },
+    balanceBox: {
+      flex: 1,
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.md,
+      padding: 11
+    },
+    balanceLabel: {
+      fontSize: 10,
+      fontWeight: "600",
+      color: colors.textMuted,
+      textTransform: "uppercase",
+      marginBottom: 3
+    },
+    balanceValue: {
+      ...typography.tabularNums,
+      fontSize: 15,
+      fontWeight: "800",
+      color: colors.textPrimary
+    },
+    mismatchBanner: {
+      backgroundColor: colors.dangerSoft,
+      borderRadius: radii.md,
+      padding: 12,
+      borderWidth: 1,
+      borderColor: colors.danger,
+      marginBottom: 10
+    },
+    mismatchTitle: {
+      fontSize: 12,
+      fontWeight: "800",
+      color: colors.danger,
+      marginBottom: 4
+    },
+    mismatchBody: {
+      fontSize: 11,
+      color: colors.textPrimary,
+      lineHeight: 16,
+      marginBottom: 8
+    },
+    mismatchBtn: {
+      backgroundColor: colors.danger,
+      borderRadius: radii.sm,
+      paddingVertical: 9,
+      paddingHorizontal: 12,
+      alignItems: "center"
+    },
+    mismatchBtnText: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: "#FFFFFF"
+    },
+    lowGasBanner: {
+      backgroundColor: colors.warningSoft,
+      borderRadius: radii.md,
+      padding: 10,
+      borderLeftWidth: 3,
+      borderLeftColor: colors.warning,
+      marginBottom: 10
+    },
+    lowGasHeaderRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 5,
+      marginBottom: 2
+    },
+    lowGasTitle: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.warning
+    },
+    lowGasBody: {
+      fontSize: 11,
+      color: colors.textSecondary,
+      lineHeight: 16
+    },
+    walletKeyMaskedText: {
+      fontFamily: "monospace",
+      fontSize: 12,
+      color: colors.textMuted,
+      backgroundColor: colors.surfaceMuted,
+      padding: 10,
+      borderRadius: radii.sm,
+      marginBottom: 4
+    },
+    walletImportInput: {
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.md,
+      borderWidth: 1,
+      borderColor: colors.border,
+      color: colors.textPrimary,
+      fontFamily: "monospace",
+      fontSize: 12,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+      marginBottom: 6
+    },
+    walletImportErrorText: {
+      fontSize: 12,
+      fontWeight: "600",
+      color: colors.danger,
+      marginBottom: 6
+    },
+    explorerLinkBtn: {
+      marginTop: 8,
+      paddingVertical: 8,
+      alignItems: "center"
+    },
+    explorerLinkText: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.accent,
+      textDecorationLine: "underline"
+    },
+    governanceBtn: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 8,
+      backgroundColor: colors.accentSoft,
+      borderRadius: radii.md,
+      paddingVertical: 11,
+      paddingHorizontal: 14
+    },
+    governanceBtnText: {
+      fontSize: 13,
+      fontWeight: "700",
+      color: colors.accent
+    },
+    quickGuideBtn: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      backgroundColor: colors.surfaceMuted,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: radii.md,
+      paddingVertical: 10,
+      paddingHorizontal: 13
+    },
+    quickGuideBtnSpaced: {
+      marginBottom: 10
+    },
+    quickGuideLeft: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8
+    },
+    quickGuideBtnText: {
+      fontSize: 13,
+      fontWeight: "600",
+      color: colors.textPrimary
+    },
+    signOutBtn: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 8,
+      backgroundColor: colors.dangerSoft,
+      borderRadius: radii.md,
+      paddingVertical: 11,
+      paddingHorizontal: 14
+    },
+    signOutBtnText: {
+      fontSize: 13,
+      fontWeight: "700",
+      color: colors.danger
+    }
+  });
+}

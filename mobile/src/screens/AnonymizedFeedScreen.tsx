@@ -1,5 +1,5 @@
 import { AnonymizedFeedRecord } from "@dehealth/shared";
-import React, { useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   FlatList,
   Pressable,
@@ -7,25 +7,55 @@ import {
   Text,
   View
 } from "react-native";
+import { AppIcon } from "../components/AppIcon";
+import { SpotlightTargetRegistry } from "../components/AppWalkthroughModal";
+import { SkeletonBlock } from "../components/SkeletonBlock";
+import { createThemedRefreshControl } from "../components/ThemedRefreshControl";
+import { ThemeTokens, useTheme } from "../theme";
 
 export interface AnonymizedFeedScreenProps {
   readonly items: readonly AnonymizedFeedRecord[];
   readonly cheerCountsByFeedId?: Readonly<Record<string, number>>;
   readonly cheeredFeedIds?: Readonly<Record<string, boolean>>;
   readonly currentUserPseudonym?: string | null;
+  readonly isLoading?: boolean;
   readonly onCheer?: (feedId: string) => void | Promise<void>;
   readonly onDeletePost?: (feedId: string) => void | Promise<unknown>;
+  readonly onRefresh?: () => void | Promise<void>;
   readonly onError?: (error: unknown) => void;
+  readonly spotlightRegistry?: SpotlightTargetRegistry | null;
 }
 
-const AVATAR_PALETTE = [
-  { bg: "#0284C7", icon: "⚡" },
-  { bg: "#EA580C", icon: "🔥" },
-  { bg: "#059669", icon: "🏃" },
-  { bg: "#7C3AED", icon: "💎" },
-  { bg: "#DB2777", icon: "🦾" },
-  { bg: "#D97706", icon: "🏋️" }
+const AVATAR_TONES: ReadonlyArray<{ readonly bg: string; readonly fg: string }> =
+  [
+    { bg: "#CCFBF1", fg: "#0F766E" },
+    { bg: "#FFEDD5", fg: "#C2410C" },
+    { bg: "#D1FAE5", fg: "#047857" },
+    { bg: "#E0E7FF", fg: "#4338CA" },
+    { bg: "#FCE7F3", fg: "#BE185D" },
+    { bg: "#FEF3C7", fg: "#B45309" }
+  ];
+
+const AVATAR_TONES_DARK: ReadonlyArray<{
+  readonly bg: string;
+  readonly fg: string;
+}> = [
+  { bg: "rgba(20, 184, 166, 0.22)", fg: "#5EEAD4" },
+  { bg: "rgba(251, 146, 60, 0.22)", fg: "#FDBA74" },
+  { bg: "rgba(16, 185, 129, 0.22)", fg: "#6EE7B7" },
+  { bg: "rgba(129, 140, 248, 0.22)", fg: "#A5B4FC" },
+  { bg: "rgba(244, 114, 182, 0.22)", fg: "#F9A8D4" },
+  { bg: "rgba(251, 191, 36, 0.22)", fg: "#FCD34D" }
 ];
+
+function getPseudonymMonogram(pseudonym: string): string {
+  const cleaned = pseudonym.replace(/^@+/, "").trim();
+  const parts = cleaned.split(/[_\-\s]+/).filter((p) => p.length > 0);
+  if (parts.length >= 2) {
+    return `${parts[0]![0] ?? "A"}${parts[1]![0] ?? "T"}`.toUpperCase();
+  }
+  return cleaned.slice(0, 2).toUpperCase() || "DH";
+}
 
 function isDuplicateCheerErr(err: unknown): boolean {
   if (typeof err !== "object" || err === null || Array.isArray(err)) {
@@ -43,11 +73,64 @@ export const AnonymizedFeedScreen: React.FC<AnonymizedFeedScreenProps> = ({
   cheerCountsByFeedId = {},
   cheeredFeedIds = {},
   currentUserPseudonym = null,
+  isLoading = false,
   onCheer,
   onDeletePost,
-  onError
+  onRefresh,
+  onError,
+  spotlightRegistry = null
 }) => {
-  const [cheeredMap, setCheeredMap] = useState<Readonly<Record<string, boolean>>>({});
+  const { theme } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+
+  const flatListRef = useRef<FlatList<AnonymizedFeedRecord> | null>(null);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const isRefreshingRef = useRef<boolean>(false);
+  const isMountedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    if (!spotlightRegistry) {
+      return;
+    }
+    const scrollFeedToTop = (): void => {
+      flatListRef.current?.scrollToOffset?.({ offset: 0, animated: true });
+    };
+    spotlightRegistry.registerPreparer("feed-stream", scrollFeedToTop);
+    spotlightRegistry.registerPreparer("feed-cheer-action", scrollFeedToTop);
+    return () => {
+      spotlightRegistry.registerPreparer("feed-stream", null);
+      spotlightRegistry.registerPreparer("feed-cheer-action", null);
+    };
+  }, [spotlightRegistry]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const handleRefresh = async (): Promise<void> => {
+    if (!onRefresh || isRefreshingRef.current || isRefreshing) {
+      return;
+    }
+    isRefreshingRef.current = true;
+    setIsRefreshing(true);
+    try {
+      await Promise.resolve(onRefresh());
+    } catch (err: unknown) {
+      onError?.(err);
+    } finally {
+      isRefreshingRef.current = false;
+      if (isMountedRef.current) {
+        setIsRefreshing(false);
+      }
+    }
+  };
+
+  const [cheeredMap, setCheeredMap] = useState<
+    Readonly<Record<string, boolean>>
+  >({});
   const cheeredRef = useRef<Record<string, boolean>>({});
   const [submittingFeedIds, setSubmittingFeedIds] = useState<
     Readonly<Record<string, boolean>>
@@ -136,7 +219,9 @@ export const AnonymizedFeedScreen: React.FC<AnonymizedFeedScreenProps> = ({
       return;
     }
     submittingFeedIdsRef.current[feedId] = true;
-    const wasAlreadyCheered = Boolean(cheeredFeedIds[feedId] || cheeredMap[feedId]);
+    const wasAlreadyCheered = Boolean(
+      cheeredFeedIds[feedId] || cheeredMap[feedId]
+    );
     cheeredRef.current[feedId] = true;
     setSubmittingFeedIds((prev) => ({
       ...prev,
@@ -187,44 +272,119 @@ export const AnonymizedFeedScreen: React.FC<AnonymizedFeedScreenProps> = ({
     }
   };
 
-  const getAvatarMeta = (pseudonym: string) => {
+  const getAvatarTone = (pseudonym: string) => {
     let hash = 0;
     for (let i = 0; i < pseudonym.length; i++) {
       hash = (hash << 5) - hash + pseudonym.charCodeAt(i);
       hash |= 0;
     }
-    const index = Math.abs(hash) % AVATAR_PALETTE.length;
-    return AVATAR_PALETTE[index] ?? AVATAR_PALETTE[0]!;
+    const palette = theme.isDark ? AVATAR_TONES_DARK : AVATAR_TONES;
+    const index = Math.abs(hash) % palette.length;
+    return palette[index] ?? palette[0]!;
   };
 
   return (
     <View style={styles.container}>
       {/* Screen Header */}
-      <View style={styles.screenHeader}>
-        <View>
-          <Text style={styles.header}>Community Habit Feed</Text>
-          <Text style={styles.subHeader}>
-            Zero-knowledge social verification • Peer cheers validate daily habits
-          </Text>
-        </View>
+      <View
+        collapsable={false}
+        ref={
+          visibleItems.length === 0 && isLoading
+            ? spotlightRegistry?.registerTarget("feed-stream")
+            : undefined
+        }
+        style={styles.screenHeader}
+      >
+        <Text style={styles.header}>Community Habit Feed</Text>
+        <Text style={styles.subHeader}>
+          Pseudonymous on-chain commitments with zero biometric disclosure
+        </Text>
       </View>
 
       <FlatList
+        ref={flatListRef}
         data={visibleItems}
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.listContent}
+        refreshControl={createThemedRefreshControl({
+          refreshing: isRefreshing,
+          onRefresh: onRefresh ? handleRefresh : undefined,
+          theme,
+          testID: "feed-refresh-control"
+        })}
         ListEmptyComponent={
-          <View style={styles.emptyContainer}>
-            <Text style={styles.emptyIcon}>🛡️</Text>
-            <Text style={styles.emptyTitle}>No Proofs Yet</Text>
-            <Text style={styles.emptyText}>
-              Be the first athlete to publish an on-chain habit commitment today!
-            </Text>
-          </View>
+          isLoading ? (
+            <View testID="feed-loading-skeleton" style={styles.skeletonList}>
+              {[0, 1].map((idx) => (
+                <View key={idx} style={styles.socialCard}>
+                  <View style={styles.cardHeader}>
+                    <SkeletonBlock
+                      width={38}
+                      height={38}
+                      borderRadius={19}
+                      style={styles.skeletonAvatar}
+                    />
+                    <View style={styles.authorMeta}>
+                      <SkeletonBlock width="52%" height={14} borderRadius={6} />
+                      <SkeletonBlock
+                        width="28%"
+                        height={10}
+                        borderRadius={5}
+                        style={styles.skeletonMetaGap}
+                      />
+                    </View>
+                    <SkeletonBlock
+                      width={86}
+                      height={24}
+                      borderRadius={theme.radii.pill}
+                    />
+                  </View>
+                  <SkeletonBlock
+                    width="100%"
+                    height={48}
+                    borderRadius={theme.radii.md}
+                    style={styles.skeletonProofGap}
+                  />
+                  <View style={styles.cardFooter}>
+                    <SkeletonBlock
+                      width={96}
+                      height={30}
+                      borderRadius={theme.radii.pill}
+                    />
+                    <SkeletonBlock width={118} height={11} borderRadius={5} />
+                  </View>
+                </View>
+              ))}
+            </View>
+          ) : (
+            <View style={styles.emptyContainer}>
+              <View
+                collapsable={false}
+                ref={
+                  visibleItems.length === 0 && !isLoading
+                    ? spotlightRegistry?.registerTarget("feed-stream")
+                    : undefined
+                }
+                style={styles.emptySpotlightAnchor}
+              >
+                <View style={styles.emptyIconWrap}>
+                  <AppIcon name="shield" size={24} color={theme.colors.accent} />
+                </View>
+                <Text style={styles.emptyTitle}>No Proofs Yet</Text>
+                <Text style={styles.emptyText}>
+                  Complete your daily check-in and opt in to share your verified
+                  streak milestone.
+                </Text>
+              </View>
+            </View>
+          )
         }
-        renderItem={({ item }) => {
+        renderItem={({ item, index }) => {
+          const isFirstItem = index === 0;
           const cheerCount = cheerCountsByFeedId[item.id] ?? 0;
-          const isCheered = Boolean(cheeredFeedIds[item.id] || cheeredMap[item.id]);
+          const isCheered = Boolean(
+            cheeredFeedIds[item.id] || cheeredMap[item.id]
+          );
           const isSubmitting = Boolean(submittingFeedIds[item.id]);
           const isDeleting = Boolean(deletingFeedIds[item.id]);
           const isOwnPost = Boolean(
@@ -232,19 +392,32 @@ export const AnonymizedFeedScreen: React.FC<AnonymizedFeedScreenProps> = ({
               item.user_pseudonym.trim().toLowerCase() ===
                 normalizedCurrentPseudonym
           );
-          const avatar = getAvatarMeta(item.user_pseudonym);
+          const avatarTone = getAvatarTone(item.user_pseudonym);
+          const monogram = getPseudonymMonogram(item.user_pseudonym);
 
           return (
-            <View style={styles.socialCard}>
-              {/* Header: Avatar, Pseudonym & Milestone Tag */}
+            <View
+              collapsable={false}
+              ref={
+                isFirstItem
+                  ? spotlightRegistry?.registerTarget("feed-stream")
+                  : undefined
+              }
+              style={styles.socialCard}
+            >
+              {/* Header: Monogram Avatar, Pseudonym & Streak Badge */}
               <View style={styles.cardHeader}>
                 <View
                   style={[
                     styles.avatarCircle,
-                    { backgroundColor: avatar.bg }
+                    { backgroundColor: avatarTone.bg }
                   ]}
                 >
-                  <Text style={styles.avatarIcon}>{avatar.icon}</Text>
+                  <Text
+                    style={[styles.avatarMonogram, { color: avatarTone.fg }]}
+                  >
+                    {monogram}
+                  </Text>
                 </View>
 
                 <View style={styles.authorMeta}>
@@ -257,27 +430,27 @@ export const AnonymizedFeedScreen: React.FC<AnonymizedFeedScreenProps> = ({
                   </Text>
                 </View>
 
-                {/* Milestone Tag */}
                 <View style={styles.milestoneTag}>
+                  <AppIcon name="zap" size={12} color={theme.colors.streak} />
                   <Text style={styles.milestoneText}>
-                    Hit {item.streak_count}-Day Streak! 🔥
+                    {item.streak_count}-Day Streak
                   </Text>
                 </View>
               </View>
 
-              {/* Verified Proof Badge & Cryptographic Commitment */}
-              <View style={styles.proofBadgeRow}>
-                <View style={styles.verifiedPill}>
-                  <Text style={styles.verifiedIcon}>✓</Text>
+              {/* Subtle Verified Proof-Hash Chip */}
+              <View style={styles.proofChip}>
+                <View style={styles.verifiedRow}>
+                  <AppIcon
+                    name="check-circle"
+                    size={13}
+                    color={theme.colors.success}
+                  />
                   <Text style={styles.verifiedText}>
                     Proof Verified On-Chain
                   </Text>
+                  <Text style={styles.arbitrumTag}>Arbitrum Sepolia</Text>
                 </View>
-                <Text style={styles.arbitrumTag}>Arbitrum Sepolia L2</Text>
-              </View>
-
-              <View style={styles.hashContainer}>
-                <Text style={styles.hashLabel}>Keccak-256 Telemetry Hash:</Text>
                 <Text
                   style={styles.proofHash}
                   numberOfLines={1}
@@ -287,13 +460,23 @@ export const AnonymizedFeedScreen: React.FC<AnonymizedFeedScreenProps> = ({
                 </Text>
               </View>
 
-              {/* Footer: Interactive Cheer Button & Own-Post Delete Action */}
+              {/* Footer: Tactile Cheer Button & Subtle Own-Post Delete */}
               <View style={styles.cardFooter}>
-                <View style={styles.footerActionsRow}>
+                <View
+                  collapsable={false}
+                  ref={
+                    isFirstItem
+                      ? spotlightRegistry?.registerTarget("feed-cheer-action")
+                      : undefined
+                  }
+                  style={styles.footerActionsRow}
+                >
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={`Cheer for @${item.user_pseudonym}`}
-                    accessibilityState={{ disabled: isSubmitting || isCheered }}
+                    accessibilityState={{
+                      disabled: isSubmitting || isCheered
+                    }}
                     disabled={isSubmitting || isCheered}
                     style={({ pressed }) => [
                       styles.cheerButton,
@@ -305,9 +488,13 @@ export const AnonymizedFeedScreen: React.FC<AnonymizedFeedScreenProps> = ({
                       void handleCheerPress(item.id);
                     }}
                   >
-                    <Text style={styles.cheerEmoji}>
-                      {isCheered ? "🎉" : "👏"}
-                    </Text>
+                    {!isCheered ? (
+                      <AppIcon
+                        name="heart"
+                        size={13}
+                        color={theme.colors.textSecondary}
+                      />
+                    ) : null}
                     <Text
                       style={[
                         styles.cheerButtonText,
@@ -334,6 +521,11 @@ export const AnonymizedFeedScreen: React.FC<AnonymizedFeedScreenProps> = ({
                         void handleDeletePress(item.id, item.user_pseudonym);
                       }}
                     >
+                      <AppIcon
+                        name="trash-2"
+                        size={13}
+                        color={theme.colors.danger}
+                      />
                       <Text style={styles.deleteButtonText}>
                         {isDeleting ? "Deleting..." : "Delete"}
                       </Text>
@@ -341,9 +533,7 @@ export const AnonymizedFeedScreen: React.FC<AnonymizedFeedScreenProps> = ({
                   ) : null}
                 </View>
 
-                <Text style={styles.zkAudit}>
-                  Zero Biometric Disclosure Guaranteed
-                </Text>
+                <Text style={styles.zkAudit}>Zero Biometric Disclosure</Text>
               </View>
             </View>
           );
@@ -353,211 +543,222 @@ export const AnonymizedFeedScreen: React.FC<AnonymizedFeedScreenProps> = ({
   );
 };
 
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: "#0B0F17"
-  },
-  screenHeader: {
-    paddingHorizontal: 16,
-    paddingTop: 16,
-    paddingBottom: 10
-  },
-  header: {
-    fontSize: 20,
-    fontWeight: "800",
-    color: "#F8FAFC",
-    marginBottom: 2
-  },
-  subHeader: {
-    fontSize: 11,
-    color: "#94A3B8",
-    lineHeight: 15
-  },
-  listContent: {
-    padding: 16,
-    paddingTop: 6,
-    paddingBottom: 24,
-    gap: 12
-  },
-  emptyContainer: {
-    alignItems: "center",
-    justifyContent: "center",
-    paddingVertical: 40
-  },
-  emptyIcon: {
-    fontSize: 32,
-    marginBottom: 8
-  },
-  emptyTitle: {
-    fontSize: 16,
-    fontWeight: "700",
-    color: "#F8FAFC",
-    marginBottom: 4
-  },
-  emptyText: {
-    color: "#64748B",
-    fontSize: 12,
-    textAlign: "center",
-    maxWidth: 240
-  },
-  socialCard: {
-    backgroundColor: "#161F30",
-    borderRadius: 14,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: "#1E293B"
-  },
-  cardHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    marginBottom: 10
-  },
-  avatarCircle: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    alignItems: "center",
-    justifyContent: "center",
-    marginRight: 10
-  },
-  avatarIcon: {
-    fontSize: 18
-  },
-  authorMeta: {
-    flex: 1
-  },
-  pseudonym: {
-    color: "#F8FAFC",
-    fontWeight: "700",
-    fontSize: 14
-  },
-  timestamp: {
-    color: "#64748B",
-    fontSize: 10
-  },
-  milestoneTag: {
-    backgroundColor: "rgba(249, 115, 22, 0.15)",
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: "#F97316"
-  },
-  milestoneText: {
-    color: "#F97316",
-    fontSize: 11,
-    fontWeight: "800"
-  },
-  proofBadgeRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    marginBottom: 8
-  },
-  verifiedPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "rgba(16, 185, 129, 0.15)",
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: "rgba(16, 185, 129, 0.4)",
-    gap: 4
-  },
-  verifiedIcon: {
-    color: "#10B981",
-    fontSize: 11,
-    fontWeight: "900"
-  },
-  verifiedText: {
-    color: "#34D399",
-    fontSize: 10,
-    fontWeight: "700"
-  },
-  arbitrumTag: {
-    fontSize: 10,
-    color: "#64748B",
-    fontFamily: "monospace"
-  },
-  hashContainer: {
-    backgroundColor: "#0B0F17",
-    padding: 8,
-    borderRadius: 8,
-    marginBottom: 10,
-    borderWidth: 1,
-    borderColor: "#1E293B"
-  },
-  hashLabel: {
-    fontSize: 9,
-    color: "#94A3B8",
-    textTransform: "uppercase",
-    marginBottom: 2
-  },
-  proofHash: {
-    color: "#38BDF8",
-    fontFamily: "monospace",
-    fontSize: 11
-  },
-  cardFooter: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingTop: 4
-  },
-  footerActionsRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8
-  },
-  deleteButton: {
-    backgroundColor: "rgba(239, 68, 68, 0.12)",
-    borderWidth: 1,
-    borderColor: "#EF4444",
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8
-  },
-  deleteButtonText: {
-    color: "#FCA5A5",
-    fontSize: 12,
-    fontWeight: "700"
-  },
-  cheerButton: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "#0F172A",
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 8,
-    gap: 6
-  },
-  cheerButtonActive: {
-    backgroundColor: "rgba(56, 189, 248, 0.15)",
-    borderColor: "#38BDF8"
-  },
-  cheerButtonDisabled: {
-    opacity: 0.6
-  },
-  buttonPressed: {
-    opacity: 0.75
-  },
-  cheerEmoji: {
-    fontSize: 13
-  },
-  cheerButtonText: {
-    color: "#94A3B8",
-    fontSize: 12,
-    fontWeight: "700"
-  },
-  cheerTextActive: {
-    color: "#38BDF8"
-  },
-  zkAudit: {
-    fontSize: 9,
-    color: "#64748B"
-  }
-});
+function createStyles(theme: ThemeTokens) {
+  const { colors, radii, shadows, typography } = theme;
+  return StyleSheet.create({
+    container: {
+      flex: 1,
+      backgroundColor: colors.bg
+    },
+    screenHeader: {
+      paddingHorizontal: 16,
+      paddingTop: 16,
+      paddingBottom: 10
+    },
+    header: {
+      fontSize: 21,
+      fontWeight: "800",
+      color: colors.textPrimary,
+      letterSpacing: -0.4,
+      marginBottom: 3
+    },
+    subHeader: {
+      fontSize: 12,
+      color: colors.textSecondary,
+      lineHeight: 17
+    },
+    listContent: {
+      padding: 16,
+      paddingTop: 6,
+      paddingBottom: 24,
+      gap: 12
+    },
+    skeletonList: {
+      gap: 12
+    },
+    skeletonAvatar: {
+      marginRight: 10
+    },
+    skeletonMetaGap: {
+      marginTop: 6
+    },
+    skeletonProofGap: {
+      marginBottom: 12
+    },
+    emptyContainer: {
+      alignItems: "center",
+      justifyContent: "center",
+      paddingVertical: 44,
+      paddingHorizontal: 20
+    },
+    emptySpotlightAnchor: {
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    emptyIconWrap: {
+      width: 52,
+      height: 52,
+      borderRadius: radii.pill,
+      backgroundColor: colors.accentSoft,
+      alignItems: "center",
+      justifyContent: "center",
+      marginBottom: 12
+    },
+    emptyTitle: {
+      fontSize: 16,
+      fontWeight: "700",
+      color: colors.textPrimary,
+      marginBottom: 4
+    },
+    emptyText: {
+      color: colors.textSecondary,
+      fontSize: 13,
+      textAlign: "center",
+      lineHeight: 19,
+      maxWidth: 260
+    },
+    socialCard: {
+      backgroundColor: colors.surface,
+      borderRadius: radii.lg,
+      padding: 16,
+      borderWidth: 1,
+      borderColor: colors.border,
+      ...shadows.card
+    },
+    cardHeader: {
+      flexDirection: "row",
+      alignItems: "center",
+      marginBottom: 12
+    },
+    avatarCircle: {
+      width: 38,
+      height: 38,
+      borderRadius: 19,
+      alignItems: "center",
+      justifyContent: "center",
+      marginRight: 10
+    },
+    avatarMonogram: {
+      fontSize: 13,
+      fontWeight: "800",
+      letterSpacing: 0.4
+    },
+    authorMeta: {
+      flex: 1
+    },
+    pseudonym: {
+      color: colors.textPrimary,
+      fontWeight: "700",
+      fontSize: 14
+    },
+    timestamp: {
+      ...typography.tabularNums,
+      color: colors.textMuted,
+      fontSize: 11,
+      marginTop: 1
+    },
+    milestoneTag: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 4,
+      backgroundColor: colors.streakSoft,
+      paddingHorizontal: 10,
+      paddingVertical: 4,
+      borderRadius: radii.pill
+    },
+    milestoneText: {
+      ...typography.tabularNums,
+      color: colors.streak,
+      fontSize: 11,
+      fontWeight: "700"
+    },
+    proofChip: {
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.md,
+      padding: 10,
+      marginBottom: 12
+    },
+    verifiedRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 5,
+      marginBottom: 5
+    },
+    verifiedText: {
+      color: colors.success,
+      fontSize: 11,
+      fontWeight: "700",
+      flex: 1
+    },
+    arbitrumTag: {
+      fontSize: 10,
+      color: colors.textMuted,
+      fontWeight: "600"
+    },
+    proofHash: {
+      color: colors.textSecondary,
+      fontFamily: "monospace",
+      fontSize: 11
+    },
+    cardFooter: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: 8
+    },
+    footerActionsRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8
+    },
+    cheerButton: {
+      flexDirection: "row",
+      alignItems: "center",
+      backgroundColor: colors.surfaceMuted,
+      borderWidth: 1,
+      borderColor: colors.border,
+      paddingHorizontal: 12,
+      paddingVertical: 7,
+      borderRadius: radii.pill,
+      gap: 6
+    },
+    cheerButtonActive: {
+      backgroundColor: colors.accentSoft,
+      borderColor: colors.accent
+    },
+    cheerButtonDisabled: {
+      opacity: 0.65
+    },
+    buttonPressed: {
+      opacity: 0.76
+    },
+    cheerButtonText: {
+      ...typography.tabularNums,
+      color: colors.textSecondary,
+      fontSize: 12,
+      fontWeight: "700"
+    },
+    cheerTextActive: {
+      color: colors.accent
+    },
+    deleteButton: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 4,
+      backgroundColor: colors.dangerSoft,
+      paddingHorizontal: 10,
+      paddingVertical: 7,
+      borderRadius: radii.pill
+    },
+    deleteButtonText: {
+      color: colors.danger,
+      fontSize: 12,
+      fontWeight: "700"
+    },
+    zkAudit: {
+      fontSize: 10,
+      color: colors.textMuted,
+      fontWeight: "500"
+    }
+  });
+}

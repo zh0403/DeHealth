@@ -34,6 +34,8 @@ import {
   verifyGovernancePin
 } from "../storage/governanceStorage";
 import { SecureKeyStore } from "../storage/vaultKeyProvider";
+import { ThemeTokens, useTheme } from "../theme";
+import { AppIcon } from "./AppIcon";
 
 export interface GovernanceValidationResult {
   readonly isValid: boolean;
@@ -259,6 +261,9 @@ export const AdminGovernanceModal: React.FC<AdminGovernanceModalProps> = ({
   pinKeyStore,
   initialPinMode
 }) => {
+  const { theme } = useTheme();
+  const styles = getGovernanceModalStyles(theme);
+
   const [isUnlocked, setIsUnlocked] = useState<boolean>(initialUnlocked);
   const [pinUiMode, setPinUiMode] = useState<GovernanceModalPinUiMode>(
     initialPinMode ?? (initialUnlocked ? "unlock" : "loading")
@@ -516,7 +521,7 @@ export const AdminGovernanceModal: React.FC<AdminGovernanceModalProps> = ({
                 style={styles.closeIconBtn}
                 onPress={onClose}
               >
-                <Text style={styles.closeIconText}>✕</Text>
+                <AppIcon name="x" size={16} color={theme.colors.textSecondary} />
               </Pressable>
             </View>
 
@@ -894,319 +899,341 @@ export const AdminGovernanceModal: React.FC<AdminGovernanceModalProps> = ({
   );
 };
 
-const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: "rgba(2, 6, 23, 0.88)",
-    justifyContent: "center",
-    alignItems: "center",
-    padding: 16
-  },
-  modalContainer: {
-    width: "100%",
-    maxWidth: 410,
-    maxHeight: "90%",
-    backgroundColor: "#0F172A",
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: "#334155",
-    overflow: "hidden"
-  },
-  scrollContent: {
-    padding: 18
-  },
-  headerRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "flex-start",
-    marginBottom: 14
-  },
-  headerTextCol: {
-    flex: 1,
-    marginRight: 8
-  },
-  tag: {
-    fontSize: 10,
-    fontWeight: "800",
-    color: "#38BDF8",
-    letterSpacing: 0.6,
-    marginBottom: 4
-  },
-  title: {
-    fontSize: 18,
-    fontWeight: "800",
-    color: "#F8FAFC"
-  },
-  closeIconBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    backgroundColor: "#1E293B",
-    alignItems: "center",
-    justifyContent: "center"
-  },
-  closeIconText: {
-    fontSize: 14,
-    fontWeight: "700",
-    color: "#CBD5E1"
-  },
-  sectionCard: {
-    backgroundColor: "#161F30",
-    borderRadius: 14,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    marginBottom: 14
-  },
-  sectionTitle: {
-    fontSize: 14,
-    fontWeight: "800",
-    color: "#F8FAFC",
-    marginBottom: 4
-  },
-  sectionSub: {
-    fontSize: 11,
-    color: "#94A3B8",
-    lineHeight: 16,
-    marginBottom: 12
-  },
-  inputLabel: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#CBD5E1",
-    marginBottom: 5
-  },
-  textInput: {
-    backgroundColor: "#0B0F17",
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: "#334155",
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    color: "#F8FAFC",
-    fontSize: 13,
-    fontWeight: "700",
-    marginBottom: 10
-  },
-  errorBox: {
-    backgroundColor: "#2A1215",
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: "#7F1D1D",
-    padding: 10,
-    marginBottom: 10
-  },
-  errorText: {
-    fontSize: 12,
-    fontWeight: "600",
-    color: "#FCA5A5"
-  },
-  successBox: {
-    backgroundColor: "#052E16",
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: "#10B981",
-    padding: 10,
-    marginBottom: 10
-  },
-  successText: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#34D399"
-  },
-  actionRow: {
-    flexDirection: "row",
-    gap: 8,
-    marginTop: 4
-  },
-  saveBtn: {
-    flex: 1,
-    backgroundColor: "#10B981",
-    borderRadius: 10,
-    paddingVertical: 11,
-    alignItems: "center"
-  },
-  saveBtnText: {
-    fontSize: 13,
-    fontWeight: "800",
-    color: "#052E16"
-  },
-  resetBtn: {
-    paddingHorizontal: 14,
-    paddingVertical: 11,
-    borderRadius: 10,
-    backgroundColor: "#1E293B",
-    borderWidth: 1,
-    borderColor: "#334155",
-    alignItems: "center"
-  },
-  resetBtnText: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#E2E8F0"
-  },
-  btnDisabled: {
-    opacity: 0.55
-  },
-  inspectorHeaderRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: 10
-  },
-  networkBadge: {
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: 999,
-    borderWidth: 1
-  },
-  networkBadgeLive: {
-    backgroundColor: "#052E16",
-    borderColor: "#10B981"
-  },
-  networkBadgeFallback: {
-    backgroundColor: "#422006",
-    borderColor: "#F59E0B"
-  },
-  networkBadgeText: {
-    fontSize: 10,
-    fontWeight: "800"
-  },
-  networkBadgeTextLive: {
-    color: "#34D399"
-  },
-  networkBadgeTextFallback: {
-    color: "#FBBF24"
-  },
-  inspectorBlock: {
-    backgroundColor: "#0A101D",
-    borderRadius: 10,
-    padding: 10,
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    marginBottom: 8
-  },
-  inspectorLabel: {
-    fontSize: 10,
-    fontWeight: "700",
-    color: "#64748B",
-    textTransform: "uppercase",
-    marginBottom: 3
-  },
-  monoValue: {
-    fontSize: 11,
-    fontFamily: "monospace",
-    color: "#38BDF8"
-  },
-  nonceValue: {
-    fontSize: 13,
-    fontWeight: "800",
-    color: "#F8FAFC"
-  },
-  explorerBtn: {
-    marginTop: 6
-  },
-  explorerLinkText: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: "#38BDF8",
-    textDecorationLine: "underline"
-  },
-  refreshBtn: {
-    backgroundColor: "#1E293B",
-    borderRadius: 10,
-    paddingVertical: 10,
-    alignItems: "center",
-    borderWidth: 1,
-    borderColor: "#334155",
-    marginTop: 4
-  },
-  refreshBtnText: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#E2E8F0"
-  },
-  closeFooterBtn: {
-    backgroundColor: "#334155",
-    borderRadius: 10,
-    paddingVertical: 11,
-    alignItems: "center"
-  },
-  closeFooterBtnText: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: "#F8FAFC"
-  },
-  lockBadge: {
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: 999,
-    borderWidth: 1
-  },
-  lockBadgeLocked: {
-    backgroundColor: "#1E293B",
-    borderColor: "#475569"
-  },
-  lockBadgeUnlocked: {
-    backgroundColor: "#052E16",
-    borderColor: "#10B981"
-  },
-  lockBadgeText: {
-    fontSize: 10,
-    fontWeight: "800"
-  },
-  lockBadgeTextLocked: {
-    color: "#CBD5E1"
-  },
-  lockBadgeTextUnlocked: {
-    color: "#34D399"
-  },
-  readOnlyParamList: {
-    backgroundColor: "#0A101D",
-    borderRadius: 10,
-    padding: 10,
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    marginBottom: 12,
-    gap: 8
-  },
-  readOnlyParamRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center"
-  },
-  readOnlyParamLabel: {
-    fontSize: 12,
-    fontWeight: "600",
-    color: "#94A3B8"
-  },
-  readOnlyParamValue: {
-    fontSize: 13,
-    fontWeight: "800",
-    color: "#F8FAFC"
-  },
-  unlockBox: {
-    backgroundColor: "#0F172A",
-    borderRadius: 10,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: "#334155"
-  },
-  unlockHint: {
-    fontSize: 11,
-    color: "#94A3B8",
-    lineHeight: 16,
-    marginBottom: 8
-  },
-  unlockBtn: {
-    backgroundColor: "#38BDF8",
-    borderRadius: 10,
-    paddingVertical: 11,
-    alignItems: "center"
-  },
-  unlockBtnText: {
-    fontSize: 13,
-    fontWeight: "800",
-    color: "#082F49"
+const cachedStylesByMode: Partial<
+  Record<ThemeTokens["mode"], ReturnType<typeof createStyles>>
+> = {};
+
+function getGovernanceModalStyles(
+  theme: ThemeTokens
+): ReturnType<typeof createStyles> {
+  const existing = cachedStylesByMode[theme.mode];
+  if (existing) {
+    return existing;
   }
-});
+  const created = createStyles(theme);
+  cachedStylesByMode[theme.mode] = created;
+  return created;
+}
+
+function createStyles(theme: ThemeTokens) {
+  const { colors, radii, shadows, typography } = theme;
+  return StyleSheet.create({
+    backdrop: {
+      flex: 1,
+      backgroundColor: colors.overlay,
+      justifyContent: "center",
+      alignItems: "center",
+      padding: 16
+    },
+    modalContainer: {
+      width: "100%",
+      maxWidth: 410,
+      maxHeight: "90%",
+      backgroundColor: colors.surface,
+      borderRadius: radii.xl,
+      borderWidth: 1,
+      borderColor: colors.border,
+      overflow: "hidden",
+      ...shadows.modal
+    },
+    scrollContent: {
+      padding: 20
+    },
+    headerRow: {
+      flexDirection: "row",
+      justifyContent: "space-between",
+      alignItems: "flex-start",
+      marginBottom: 14,
+      gap: 8
+    },
+    headerTextCol: {
+      flex: 1
+    },
+    tag: {
+      fontSize: 10,
+      fontWeight: "700",
+      color: colors.accent,
+      letterSpacing: 0.7,
+      marginBottom: 3
+    },
+    title: {
+      fontSize: 18,
+      fontWeight: "800",
+      color: colors.textPrimary,
+      letterSpacing: -0.2
+    },
+    closeIconBtn: {
+      width: 32,
+      height: 32,
+      borderRadius: 16,
+      backgroundColor: colors.surfaceMuted,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    sectionCard: {
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.lg,
+      padding: 14,
+      borderWidth: 1,
+      borderColor: colors.border,
+      marginBottom: 14
+    },
+    sectionTitle: {
+      fontSize: 14,
+      fontWeight: "700",
+      color: colors.textPrimary,
+      marginBottom: 2
+    },
+    sectionSub: {
+      fontSize: 12,
+      color: colors.textSecondary,
+      lineHeight: 17,
+      marginBottom: 12
+    },
+    inputLabel: {
+      fontSize: 12,
+      fontWeight: "600",
+      color: colors.textSecondary,
+      marginBottom: 5
+    },
+    textInput: {
+      ...typography.tabularNums,
+      backgroundColor: colors.surface,
+      borderRadius: radii.md,
+      borderWidth: 1,
+      borderColor: colors.borderStrong,
+      paddingHorizontal: 12,
+      paddingVertical: 9,
+      color: colors.textPrimary,
+      fontSize: 13,
+      fontWeight: "700",
+      marginBottom: 10
+    },
+    errorBox: {
+      backgroundColor: colors.dangerSoft,
+      borderRadius: radii.md,
+      padding: 10,
+      marginBottom: 10
+    },
+    errorText: {
+      fontSize: 12,
+      fontWeight: "600",
+      color: colors.danger
+    },
+    successBox: {
+      backgroundColor: colors.successSoft,
+      borderRadius: radii.md,
+      padding: 10,
+      marginBottom: 10
+    },
+    successText: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.success
+    },
+    actionRow: {
+      flexDirection: "row",
+      gap: 8,
+      marginTop: 4
+    },
+    saveBtn: {
+      flex: 1,
+      backgroundColor: colors.accent,
+      borderRadius: radii.md,
+      minHeight: 42,
+      paddingVertical: 10,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    saveBtnText: {
+      fontSize: 13,
+      fontWeight: "700",
+      color: colors.accentText
+    },
+    resetBtn: {
+      paddingHorizontal: 14,
+      minHeight: 42,
+      paddingVertical: 10,
+      borderRadius: radii.md,
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.borderStrong,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    resetBtnText: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.textPrimary
+    },
+    btnDisabled: {
+      opacity: 0.55
+    },
+    inspectorHeaderRow: {
+      flexDirection: "row",
+      justifyContent: "space-between",
+      alignItems: "center",
+      marginBottom: 10,
+      gap: 8
+    },
+    networkBadge: {
+      paddingHorizontal: 9,
+      paddingVertical: 4,
+      borderRadius: radii.pill
+    },
+    networkBadgeLive: {
+      backgroundColor: colors.successSoft
+    },
+    networkBadgeFallback: {
+      backgroundColor: colors.warningSoft
+    },
+    networkBadgeText: {
+      fontSize: 10,
+      fontWeight: "700"
+    },
+    networkBadgeTextLive: {
+      color: colors.success
+    },
+    networkBadgeTextFallback: {
+      color: colors.warning
+    },
+    inspectorBlock: {
+      backgroundColor: colors.surface,
+      borderRadius: radii.md,
+      padding: 11,
+      borderWidth: 1,
+      borderColor: colors.border,
+      marginBottom: 8
+    },
+    inspectorLabel: {
+      fontSize: 10,
+      fontWeight: "700",
+      color: colors.textMuted,
+      textTransform: "uppercase",
+      marginBottom: 3
+    },
+    monoValue: {
+      fontSize: 11,
+      fontFamily: "monospace",
+      color: colors.textPrimary
+    },
+    nonceValue: {
+      ...typography.tabularNums,
+      fontSize: 14,
+      fontWeight: "800",
+      color: colors.textPrimary
+    },
+    explorerBtn: {
+      marginTop: 6
+    },
+    explorerLinkText: {
+      fontSize: 11,
+      fontWeight: "700",
+      color: colors.accent,
+      textDecorationLine: "underline"
+    },
+    refreshBtn: {
+      backgroundColor: colors.surface,
+      borderRadius: radii.md,
+      paddingVertical: 10,
+      alignItems: "center",
+      borderWidth: 1,
+      borderColor: colors.borderStrong,
+      marginTop: 4
+    },
+    refreshBtnText: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.textPrimary
+    },
+    closeFooterBtn: {
+      backgroundColor: colors.surfaceMuted,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: radii.md,
+      minHeight: 44,
+      paddingVertical: 11,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    closeFooterBtnText: {
+      fontSize: 13,
+      fontWeight: "700",
+      color: colors.textPrimary
+    },
+    lockBadge: {
+      paddingHorizontal: 9,
+      paddingVertical: 4,
+      borderRadius: radii.pill
+    },
+    lockBadgeLocked: {
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.border
+    },
+    lockBadgeUnlocked: {
+      backgroundColor: colors.successSoft
+    },
+    lockBadgeText: {
+      fontSize: 10,
+      fontWeight: "700"
+    },
+    lockBadgeTextLocked: {
+      color: colors.textSecondary
+    },
+    lockBadgeTextUnlocked: {
+      color: colors.success
+    },
+    readOnlyParamList: {
+      backgroundColor: colors.surface,
+      borderRadius: radii.md,
+      padding: 11,
+      borderWidth: 1,
+      borderColor: colors.border,
+      marginBottom: 12,
+      gap: 8
+    },
+    readOnlyParamRow: {
+      flexDirection: "row",
+      justifyContent: "space-between",
+      alignItems: "center"
+    },
+    readOnlyParamLabel: {
+      fontSize: 12,
+      fontWeight: "600",
+      color: colors.textSecondary
+    },
+    readOnlyParamValue: {
+      ...typography.tabularNums,
+      fontSize: 13,
+      fontWeight: "800",
+      color: colors.textPrimary
+    },
+    unlockBox: {
+      backgroundColor: colors.surface,
+      borderRadius: radii.md,
+      padding: 12,
+      borderWidth: 1,
+      borderColor: colors.border
+    },
+    unlockHint: {
+      fontSize: 12,
+      color: colors.textSecondary,
+      lineHeight: 17,
+      marginBottom: 8
+    },
+    unlockBtn: {
+      backgroundColor: colors.accent,
+      borderRadius: radii.md,
+      minHeight: 42,
+      paddingVertical: 10,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    unlockBtnText: {
+      fontSize: 13,
+      fontWeight: "700",
+      color: colors.accentText
+    }
+  });
+}

@@ -1,5 +1,5 @@
 import { AdaptivePlanCycle, UserBiometrics } from "@dehealth/shared";
-import React from "react";
+import React, { useMemo } from "react";
 import {
   Modal,
   Pressable,
@@ -8,6 +8,8 @@ import {
   Text,
   View
 } from "react-native";
+import { ThemeTokens, useTheme } from "../theme";
+import { AppIcon } from "./AppIcon";
 
 export interface WeeklySplitDaySummary {
   readonly dayNumber: number;
@@ -85,11 +87,28 @@ export const PlanPreviewModal: React.FC<PlanPreviewModalProps> = ({
   onApproveAndStart,
   onAdjustGoals
 }) => {
+  const { theme } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+
   if (!visible || !biometrics || !plan) {
     return null;
   }
 
   const weeklySplit = buildWeeklyWorkoutSplit(plan);
+  const totalMacroCal =
+    Math.max(
+      1,
+      plan.targetDailyProteinGrams * 4 +
+        plan.targetDailyCarbsGrams * 4 +
+        plan.targetDailyFatGrams * 9
+    );
+  const proteinPct = Math.round(
+    ((plan.targetDailyProteinGrams * 4) / totalMacroCal) * 100
+  );
+  const carbsPct = Math.round(
+    ((plan.targetDailyCarbsGrams * 4) / totalMacroCal) * 100
+  );
+  const fatPct = Math.max(0, 100 - proteinPct - carbsPct);
 
   return (
     <Modal
@@ -114,37 +133,73 @@ export const PlanPreviewModal: React.FC<PlanPreviewModalProps> = ({
               </Text>
             </View>
 
-            {/* Calculated Daily Calorie Target */}
+            {/* Editorial Tabular Daily Calorie Hero */}
             <View style={styles.calorieCard}>
               <Text style={styles.sectionLabel}>Daily Calorie Target</Text>
               <Text style={styles.calorieValue}>
                 {plan.targetDailyCalories} kcal/day
               </Text>
-            </View>
 
-            {/* Calculated Daily Macronutrient Targets */}
-            <View style={styles.macrosCard}>
               <Text style={styles.sectionLabel}>
                 Daily Macronutrient Targets
               </Text>
+              {/* 3-Column Protein / Carbs / Fat Breakdown Bars */}
               <View style={styles.macrosRow}>
                 <View style={styles.macroBox}>
                   <Text style={styles.macroLabel}>Protein</Text>
                   <Text style={styles.macroValue}>
                     {plan.targetDailyProteinGrams}g
                   </Text>
+                  <View style={styles.macroBarTrack}>
+                    <View
+                      style={[
+                        styles.macroBarFill,
+                        {
+                          width: `${Math.min(100, proteinPct)}%`,
+                          backgroundColor: theme.colors.accent
+                        }
+                      ]}
+                    />
+                  </View>
+                  <Text style={styles.macroPctText}>{proteinPct}%</Text>
                 </View>
+
                 <View style={styles.macroBox}>
                   <Text style={styles.macroLabel}>Carbs</Text>
                   <Text style={styles.macroValue}>
                     {plan.targetDailyCarbsGrams}g
                   </Text>
+                  <View style={styles.macroBarTrack}>
+                    <View
+                      style={[
+                        styles.macroBarFill,
+                        {
+                          width: `${Math.min(100, carbsPct)}%`,
+                          backgroundColor: theme.colors.success
+                        }
+                      ]}
+                    />
+                  </View>
+                  <Text style={styles.macroPctText}>{carbsPct}%</Text>
                 </View>
+
                 <View style={styles.macroBox}>
                   <Text style={styles.macroLabel}>Fat</Text>
                   <Text style={styles.macroValue}>
                     {plan.targetDailyFatGrams}g
                   </Text>
+                  <View style={styles.macroBarTrack}>
+                    <View
+                      style={[
+                        styles.macroBarFill,
+                        {
+                          width: `${Math.min(100, fatPct)}%`,
+                          backgroundColor: theme.colors.streak
+                        }
+                      ]}
+                    />
+                  </View>
+                  <Text style={styles.macroPctText}>{fatPct}%</Text>
                 </View>
               </View>
             </View>
@@ -154,26 +209,66 @@ export const PlanPreviewModal: React.FC<PlanPreviewModalProps> = ({
               <Text style={styles.sectionLabel}>
                 Weekly Workout Split (Days 1–7)
               </Text>
-              {weeklySplit.map((day) => (
-                <View key={day.dayNumber} style={styles.splitRow}>
-                  <View style={styles.splitTopLine}>
-                    <Text style={styles.splitDayLabel}>{day.dayLabel}</Text>
-                    <Text style={styles.splitFocusTitle}>{day.focusTitle}</Text>
-                    <Text style={styles.splitCountBadge}>
-                      {day.exerciseCount === 0
-                        ? "Rest Day"
-                        : `${day.exerciseCount} ${day.exerciseCount === 1 ? "exercise" : "exercises"}`}
+              {weeklySplit.map((day) => {
+                const isRestDay = day.exerciseCount === 0;
+                return (
+                  <View
+                    key={day.dayNumber}
+                    style={[
+                      styles.splitRow,
+                      isRestDay ? styles.splitRowRest : null
+                    ]}
+                  >
+                    <View style={styles.splitTopLine}>
+                      <Text
+                        style={[
+                          styles.splitDayLabel,
+                          isRestDay ? styles.splitDayLabelRest : null
+                        ]}
+                      >
+                        {day.dayLabel}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.splitFocusTitle,
+                          isRestDay ? styles.splitFocusTitleRest : null
+                        ]}
+                      >
+                        {day.focusTitle}
+                      </Text>
+                      <View
+                        style={[
+                          styles.splitCountPill,
+                          isRestDay ? styles.splitCountPillRest : null
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.splitCountBadge,
+                            isRestDay ? styles.splitCountBadgeRest : null
+                          ]}
+                        >
+                          {isRestDay
+                            ? "Rest Day"
+                            : `${day.exerciseCount} ${day.exerciseCount === 1 ? "exercise" : "exercises"}`}
+                        </Text>
+                      </View>
+                    </View>
+                    <Text style={styles.splitExercises}>
+                      {day.exerciseSummary}
                     </Text>
                   </View>
-                  <Text style={styles.splitExercises}>
-                    {day.exerciseSummary}
-                  </Text>
-                </View>
-              ))}
+                );
+              })}
             </View>
 
             {errorMessage ? (
               <View style={styles.errorBanner}>
+                <AppIcon
+                  name="alert-circle"
+                  size={15}
+                  color={theme.colors.danger}
+                />
                 <Text style={styles.errorText}>{errorMessage}</Text>
               </View>
             ) : null}
@@ -223,190 +318,240 @@ export const PlanPreviewModal: React.FC<PlanPreviewModalProps> = ({
   );
 };
 
-const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: "rgba(2, 6, 23, 0.88)",
-    justifyContent: "center",
-    alignItems: "center",
-    padding: 16
-  },
-  modalContainer: {
-    width: "100%",
-    maxWidth: 420,
-    maxHeight: "90%",
-    backgroundColor: "#0F172A",
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: "#334155",
-    overflow: "hidden"
-  },
-  scrollContent: {
-    padding: 18
-  },
-  badgeText: {
-    fontSize: 10,
-    fontWeight: "800",
-    color: "#38BDF8",
-    letterSpacing: 0.8,
-    marginBottom: 4
-  },
-  title: {
-    fontSize: 20,
-    fontWeight: "800",
-    color: "#F8FAFC",
-    marginBottom: 10
-  },
-  biometricsPill: {
-    backgroundColor: "rgba(56, 189, 248, 0.12)",
-    borderWidth: 1,
-    borderColor: "rgba(56, 189, 248, 0.35)",
-    borderRadius: 999,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    marginBottom: 14,
-    alignSelf: "flex-start"
-  },
-  biometricsPillText: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#38BDF8"
-  },
-  calorieCard: {
-    backgroundColor: "#161F30",
-    borderRadius: 14,
-    padding: 14,
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: "#1E293B"
-  },
-  sectionLabel: {
-    fontSize: 11,
-    fontWeight: "800",
-    color: "#94A3B8",
-    letterSpacing: 0.5,
-    textTransform: "uppercase",
-    marginBottom: 6
-  },
-  calorieValue: {
-    fontSize: 22,
-    fontWeight: "800",
-    color: "#38BDF8"
-  },
-  macrosCard: {
-    backgroundColor: "#161F30",
-    borderRadius: 14,
-    padding: 14,
-    marginBottom: 14,
-    borderWidth: 1,
-    borderColor: "#1E293B"
-  },
-  macrosRow: {
-    flexDirection: "row",
-    gap: 8,
-    marginTop: 4
-  },
-  macroBox: {
-    flex: 1,
-    backgroundColor: "#0F172A",
-    borderRadius: 10,
-    padding: 10,
-    alignItems: "center",
-    borderWidth: 1,
-    borderColor: "#1E293B"
-  },
-  macroLabel: {
-    fontSize: 11,
-    color: "#94A3B8",
-    marginBottom: 2
-  },
-  macroValue: {
-    fontSize: 15,
-    fontWeight: "800",
-    color: "#10B981"
-  },
-  splitSection: {
-    marginBottom: 16
-  },
-  splitRow: {
-    backgroundColor: "#161F30",
-    borderRadius: 12,
-    padding: 11,
-    marginBottom: 8,
-    borderWidth: 1,
-    borderColor: "#1E293B"
-  },
-  splitTopLine: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 8,
-    marginBottom: 4
-  },
-  splitDayLabel: {
-    fontSize: 12,
-    fontWeight: "800",
-    color: "#38BDF8"
-  },
-  splitFocusTitle: {
-    flex: 1,
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#F8FAFC"
-  },
-  splitCountBadge: {
-    fontSize: 10,
-    fontWeight: "700",
-    color: "#94A3B8"
-  },
-  splitExercises: {
-    fontSize: 11,
-    color: "#CBD5E1"
-  },
-  errorBanner: {
-    backgroundColor: "rgba(244, 63, 94, 0.15)",
-    borderColor: "#F43F5E",
-    borderWidth: 1,
-    borderRadius: 10,
-    padding: 10,
-    marginBottom: 12
-  },
-  errorText: {
-    color: "#F87171",
-    fontSize: 12,
-    fontWeight: "600"
-  },
-  actionRow: {
-    gap: 8
-  },
-  approveButton: {
-    backgroundColor: "#10B981",
-    paddingVertical: 14,
-    borderRadius: 12,
-    alignItems: "center"
-  },
-  approveButtonText: {
-    fontSize: 14,
-    fontWeight: "800",
-    color: "#052E16"
-  },
-  adjustButton: {
-    backgroundColor: "#1E293B",
-    paddingVertical: 12,
-    borderRadius: 12,
-    alignItems: "center",
-    borderWidth: 1,
-    borderColor: "#334155"
-  },
-  adjustButtonText: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: "#CBD5E1"
-  },
-  buttonDisabled: {
-    opacity: 0.55
-  },
-  buttonPressed: {
-    opacity: 0.78
-  }
-});
+function createStyles(theme: ThemeTokens) {
+  const { colors, radii, shadows, typography } = theme;
+  return StyleSheet.create({
+    backdrop: {
+      flex: 1,
+      backgroundColor: colors.overlay,
+      justifyContent: "center",
+      alignItems: "center",
+      padding: 16
+    },
+    modalContainer: {
+      width: "100%",
+      maxWidth: 420,
+      maxHeight: "90%",
+      backgroundColor: colors.surface,
+      borderRadius: radii.xl,
+      borderWidth: 1,
+      borderColor: colors.border,
+      overflow: "hidden",
+      ...shadows.modal
+    },
+    scrollContent: {
+      padding: 20
+    },
+    badgeText: {
+      fontSize: 11,
+      fontWeight: "700",
+      color: colors.accent,
+      letterSpacing: 0.7,
+      marginBottom: 4
+    },
+    title: {
+      fontSize: 21,
+      fontWeight: "800",
+      color: colors.textPrimary,
+      letterSpacing: -0.3,
+      marginBottom: 10
+    },
+    biometricsPill: {
+      backgroundColor: colors.accentSoft,
+      borderRadius: radii.pill,
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      marginBottom: 16,
+      alignSelf: "flex-start"
+    },
+    biometricsPillText: {
+      ...typography.tabularNums,
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.accent
+    },
+    calorieCard: {
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.lg,
+      padding: 16,
+      marginBottom: 16,
+      borderWidth: 1,
+      borderColor: colors.border
+    },
+    sectionLabel: {
+      fontSize: 11,
+      fontWeight: "700",
+      color: colors.textMuted,
+      letterSpacing: 0.5,
+      textTransform: "uppercase",
+      marginBottom: 6
+    },
+    calorieValue: {
+      ...typography.tabularNums,
+      fontSize: 28,
+      fontWeight: "800",
+      color: colors.textPrimary,
+      letterSpacing: -0.5,
+      marginBottom: 14
+    },
+    macrosRow: {
+      flexDirection: "row",
+      gap: 8
+    },
+    macroBox: {
+      flex: 1,
+      backgroundColor: colors.surface,
+      borderRadius: radii.md,
+      padding: 10,
+      borderWidth: 1,
+      borderColor: colors.border
+    },
+    macroLabel: {
+      fontSize: 11,
+      fontWeight: "600",
+      color: colors.textMuted,
+      marginBottom: 2
+    },
+    macroValue: {
+      ...typography.tabularNums,
+      fontSize: 16,
+      fontWeight: "800",
+      color: colors.textPrimary,
+      marginBottom: 6
+    },
+    macroBarTrack: {
+      height: 5,
+      borderRadius: radii.pill,
+      backgroundColor: colors.surfaceMuted,
+      overflow: "hidden",
+      marginBottom: 4
+    },
+    macroBarFill: {
+      height: "100%",
+      borderRadius: radii.pill
+    },
+    macroPctText: {
+      ...typography.tabularNums,
+      fontSize: 10,
+      fontWeight: "600",
+      color: colors.textMuted
+    },
+    splitSection: {
+      marginBottom: 16
+    },
+    splitRow: {
+      backgroundColor: colors.surface,
+      borderRadius: radii.md,
+      padding: 12,
+      marginBottom: 8,
+      borderWidth: 1,
+      borderColor: colors.border
+    },
+    splitRowRest: {
+      backgroundColor: colors.surfaceMuted,
+      borderColor: colors.border
+    },
+    splitTopLine: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: 8,
+      marginBottom: 4
+    },
+    splitDayLabel: {
+      ...typography.tabularNums,
+      fontSize: 12,
+      fontWeight: "800",
+      color: colors.accent
+    },
+    splitDayLabelRest: {
+      color: colors.textMuted
+    },
+    splitFocusTitle: {
+      flex: 1,
+      fontSize: 13,
+      fontWeight: "700",
+      color: colors.textPrimary
+    },
+    splitFocusTitleRest: {
+      color: colors.textSecondary,
+      fontWeight: "600"
+    },
+    splitCountPill: {
+      backgroundColor: colors.accentSoft,
+      paddingHorizontal: 8,
+      paddingVertical: 2,
+      borderRadius: radii.pill
+    },
+    splitCountPillRest: {
+      backgroundColor: colors.surface
+    },
+    splitCountBadge: {
+      ...typography.tabularNums,
+      fontSize: 10,
+      fontWeight: "700",
+      color: colors.accent
+    },
+    splitCountBadgeRest: {
+      color: colors.textMuted
+    },
+    splitExercises: {
+      fontSize: 12,
+      color: colors.textSecondary
+    },
+    errorBanner: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+      backgroundColor: colors.dangerSoft,
+      borderColor: colors.danger,
+      borderWidth: 1,
+      borderRadius: radii.md,
+      padding: 10,
+      marginBottom: 12
+    },
+    errorText: {
+      color: colors.danger,
+      fontSize: 12,
+      fontWeight: "600",
+      flex: 1
+    },
+    actionRow: {
+      gap: 8
+    },
+    approveButton: {
+      backgroundColor: colors.accent,
+      minHeight: 48,
+      paddingVertical: 13,
+      borderRadius: radii.md,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    approveButtonText: {
+      fontSize: 14,
+      fontWeight: "700",
+      color: colors.accentText
+    },
+    adjustButton: {
+      backgroundColor: colors.surface,
+      minHeight: 44,
+      paddingVertical: 11,
+      borderRadius: radii.md,
+      alignItems: "center",
+      justifyContent: "center",
+      borderWidth: 1,
+      borderColor: colors.borderStrong
+    },
+    adjustButtonText: {
+      fontSize: 13,
+      fontWeight: "700",
+      color: colors.textPrimary
+    },
+    buttonDisabled: {
+      opacity: 0.55
+    },
+    buttonPressed: {
+      opacity: 0.78
+    }
+  });
+}

@@ -16,6 +16,7 @@ import {
   TextInput,
   View
 } from "react-native";
+import { AppIcon, AppIconName } from "../components/AppIcon";
 import { PlanPreviewModal } from "../components/PlanPreviewModal";
 import {
   calculateBmr,
@@ -28,6 +29,7 @@ import {
   saveActivePlanCycle,
   saveUserBiometrics
 } from "../storage/adaptiveStorage";
+import { ThemeTokens, useTheme } from "../theme";
 
 export type WizardStep = 1 | 2 | 3;
 
@@ -49,6 +51,41 @@ export interface ValidationResult {
 
 const GENDER_OPTIONS: readonly GenderType[] = ["male", "female", "other"];
 const FREQUENCY_OPTIONS: readonly number[] = [1, 2, 3, 4, 5, 6, 7];
+
+interface GoalCardSpec {
+  readonly id: FitnessGoal;
+  readonly icon: AppIconName;
+  readonly title: string;
+  readonly tag: string;
+  readonly description: string;
+}
+
+const GOAL_CARDS: readonly GoalCardSpec[] = [
+  {
+    id: "cut",
+    icon: "zap",
+    title: "Fat Loss / Cut",
+    tag: "-500 kcal/day",
+    description:
+      "Structured caloric deficit with elevated protein to support fat loss while preserving lean muscle."
+  },
+  {
+    id: "maintain",
+    icon: "sliders",
+    title: "Maintenance",
+    tag: "Balanced TDEE",
+    description:
+      "Caloric equilibrium with balanced macronutrients to sustain current weight and athletic conditioning."
+  },
+  {
+    id: "bulk",
+    icon: "trending-up",
+    title: "Muscle Gain / Bulk",
+    tag: "+350 kcal/day",
+    description:
+      "Measured caloric surplus designed for strength progression, hypertrophy, and recovery."
+  }
+];
 
 /**
  * Step navigation helpers for the 3-step wizard.
@@ -202,6 +239,9 @@ export const OnboardingWizardScreen: React.FC<OnboardingWizardScreenProps> = ({
   onSignOut,
   storage
 }) => {
+  const { theme } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+
   const [currentStep, setCurrentStep] = useState<WizardStep>(1);
   const [goal, setGoal] = useState<FitnessGoal>(
     initialBiometrics?.goal ?? "maintain"
@@ -230,9 +270,8 @@ export const OnboardingWizardScreen: React.FC<OnboardingWizardScreenProps> = ({
   const [validationError, setValidationError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const isSubmittingRef = useRef<boolean>(false);
-  const [pendingPreview, setPendingPreview] = useState<PendingPlanPreview | null>(
-    null
-  );
+  const [pendingPreview, setPendingPreview] =
+    useState<PendingPlanPreview | null>(null);
 
   // Live physiology preview on Step 3
   const previewValues = useMemo(() => {
@@ -247,11 +286,23 @@ export const OnboardingWizardScreen: React.FC<OnboardingWizardScreenProps> = ({
     });
     const bio = validation.biometrics ?? DEFAULT_BASELINE_BIOMETRICS;
     const bmr = calculateBmr(bio);
-    const tdee = calculateTdee(bmr, bio.weeklyWorkoutFrequency, bio.activityLevel);
+    const tdee = calculateTdee(
+      bmr,
+      bio.weeklyWorkoutFrequency,
+      bio.activityLevel
+    );
     const calories = calculateTargetCalories(tdee, bio.goal);
     const macros = calculateMacroSplit(calories, bio.goal);
     return { bmr, tdee, calories, macros };
-  }, [goal, gender, ageStr, weightStr, heightStr, bodyFatStr, weeklyWorkoutFrequency]);
+  }, [
+    goal,
+    gender,
+    ageStr,
+    weightStr,
+    heightStr,
+    bodyFatStr,
+    weeklyWorkoutFrequency
+  ]);
 
   /**
    * Validates inputs and builds an in-memory 14-day plan preview without
@@ -338,9 +389,6 @@ export const OnboardingWizardScreen: React.FC<OnboardingWizardScreenProps> = ({
 
   /**
    * Next step action handler with per-step validation.
-   * Step 1: Biological Parameters (validated before advancing).
-   * Step 2: Primary Focus / Fitness Goal.
-   * Step 3: Training Schedule & Nutrition -> Plan Preview.
    */
   const handleNext = (): void => {
     if (currentStep === 1) {
@@ -385,16 +433,16 @@ export const OnboardingWizardScreen: React.FC<OnboardingWizardScreenProps> = ({
       contentContainerStyle={styles.scrollContent}
       keyboardShouldPersistTaps="handled"
     >
-      {/* Header with Title */}
+      {/* Editorial Top Bar */}
       <View style={styles.header}>
         <View style={styles.headerTextGroup}>
+          <Text testID="wizard-step-indicator" style={styles.stepSubtitle}>
+            Step {currentStep} of 3
+          </Text>
           <Text testID="wizard-step-title" style={styles.title}>
             {currentStep === 1 && "Enter Your Biometrics"}
             {currentStep === 2 && "Select Your Fitness Goal"}
             {currentStep === 3 && "Training Schedule & Nutrition"}
-          </Text>
-          <Text testID="wizard-step-indicator" style={styles.stepSubtitle}>
-            Step {currentStep} of 3
           </Text>
         </View>
         {onSignOut ? (
@@ -406,35 +454,40 @@ export const OnboardingWizardScreen: React.FC<OnboardingWizardScreenProps> = ({
             style={({ pressed }) => [
               styles.backToSignInBtn,
               isSubmitting ? styles.backToSignInBtnDisabled : null,
-              pressed ? styles.backToSignInBtnPressed : null
+              pressed ? styles.buttonPressed : null
             ]}
             onPress={() => {
               void onSignOut();
             }}
           >
+            <AppIcon
+              name="arrow-left"
+              size={13}
+              color={theme.colors.textSecondary}
+            />
             <Text style={styles.backToSignInBtnText}>Back to Sign In</Text>
           </Pressable>
         ) : null}
       </View>
 
-      {/* Progress Dots */}
+      {/* Slim Horizontal 3-Step Progress Bar */}
       <View style={styles.progressBar}>
         <View
           style={[
-            styles.progressDot,
-            currentStep >= 1 ? styles.progressDotActive : null
+            styles.progressSegment,
+            currentStep >= 1 ? styles.progressSegmentActive : null
           ]}
         />
         <View
           style={[
-            styles.progressDot,
-            currentStep >= 2 ? styles.progressDotActive : null
+            styles.progressSegment,
+            currentStep >= 2 ? styles.progressSegmentActive : null
           ]}
         />
         <View
           style={[
-            styles.progressDot,
-            currentStep >= 3 ? styles.progressDotActive : null
+            styles.progressSegment,
+            currentStep >= 3 ? styles.progressSegmentActive : null
           ]}
         />
       </View>
@@ -442,6 +495,7 @@ export const OnboardingWizardScreen: React.FC<OnboardingWizardScreenProps> = ({
       {/* Validation Error Banner */}
       {validationError ? (
         <View style={styles.errorBanner}>
+          <AppIcon name="alert-circle" size={16} color={theme.colors.danger} />
           <Text testID="validation-error" style={styles.errorText}>
             {validationError}
           </Text>
@@ -451,81 +505,107 @@ export const OnboardingWizardScreen: React.FC<OnboardingWizardScreenProps> = ({
       {/* Step 1: Biometrics Form */}
       {currentStep === 1 ? (
         <View testID="step-1-biometrics" style={styles.stepContainer}>
-          <Text style={styles.sectionHeading}>Biological Parameters</Text>
+          <View style={styles.formCard}>
+            <Text style={styles.sectionHeading}>Biological Parameters</Text>
 
-          {/* Gender Selector */}
-          <Text style={styles.inputLabel}>Biological Gender</Text>
-          <View style={styles.pillRow}>
-            {GENDER_OPTIONS.map((g) => (
-              <Pressable
-                key={g}
-                testID={`gender-${g}`}
-                onPress={() => setGender(g)}
-                style={({ pressed }) => [
-                  styles.pillButton,
-                  gender === g ? styles.pillButtonActive : null,
-                  pressed ? styles.buttonPressed : null
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.pillButtonText,
-                    gender === g ? styles.pillButtonTextActive : null
+            {/* Gender Selector */}
+            <Text style={styles.inputLabel}>Biological Gender</Text>
+            <View style={styles.pillRow}>
+              {GENDER_OPTIONS.map((g) => (
+                <Pressable
+                  key={g}
+                  testID={`gender-${g}`}
+                  onPress={() => setGender(g)}
+                  style={({ pressed }) => [
+                    styles.pillButton,
+                    gender === g ? styles.pillButtonActive : null,
+                    pressed ? styles.buttonPressed : null
                   ]}
                 >
-                  {g === "male" ? "Male" : g === "female" ? "Female" : "Other"}
-                </Text>
-              </Pressable>
-            ))}
+                  <Text
+                    style={[
+                      styles.pillButtonText,
+                      gender === g ? styles.pillButtonTextActive : null
+                    ]}
+                  >
+                    {g === "male"
+                      ? "Male"
+                      : g === "female"
+                        ? "Female"
+                        : "Other"}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+
+            {/* Age Input */}
+            <Text style={styles.inputLabel}>Age</Text>
+            <View style={styles.inputFieldRow}>
+              <TextInput
+                testID="input-age"
+                keyboardType="number-pad"
+                value={ageStr}
+                onChangeText={setAgeStr}
+                placeholder="e.g. 28"
+                placeholderTextColor={theme.colors.textMuted}
+                style={styles.textInputInline}
+              />
+              <View style={styles.unitPill}>
+                <Text style={styles.unitPillText}>yrs</Text>
+              </View>
+            </View>
+
+            {/* Weight Input */}
+            <Text style={styles.inputLabel}>Weight</Text>
+            <View style={styles.inputFieldRow}>
+              <TextInput
+                testID="input-weight"
+                keyboardType="decimal-pad"
+                value={weightStr}
+                onChangeText={setWeightStr}
+                placeholder="e.g. 70.0"
+                placeholderTextColor={theme.colors.textMuted}
+                style={styles.textInputInline}
+              />
+              <View style={styles.unitPill}>
+                <Text style={styles.unitPillText}>kg</Text>
+              </View>
+            </View>
+
+            {/* Height Input */}
+            <Text style={styles.inputLabel}>Height</Text>
+            <View style={styles.inputFieldRow}>
+              <TextInput
+                testID="input-height"
+                keyboardType="decimal-pad"
+                value={heightStr}
+                onChangeText={setHeightStr}
+                placeholder="e.g. 175.0"
+                placeholderTextColor={theme.colors.textMuted}
+                style={styles.textInputInline}
+              />
+              <View style={styles.unitPill}>
+                <Text style={styles.unitPillText}>cm</Text>
+              </View>
+            </View>
+
+            {/* Body Fat % (Optional) */}
+            <Text style={styles.inputLabel}>Body Fat % (Optional)</Text>
+            <View style={styles.inputFieldRow}>
+              <TextInput
+                testID="input-bodyfat"
+                keyboardType="decimal-pad"
+                value={bodyFatStr}
+                onChangeText={setBodyFatStr}
+                placeholder="e.g. 15.0"
+                placeholderTextColor={theme.colors.textMuted}
+                style={styles.textInputInline}
+              />
+              <View style={styles.unitPill}>
+                <Text style={styles.unitPillText}>%</Text>
+              </View>
+            </View>
           </View>
-
-          {/* Age Input */}
-          <Text style={styles.inputLabel}>Age (years)</Text>
-          <TextInput
-            testID="input-age"
-            keyboardType="number-pad"
-            value={ageStr}
-            onChangeText={setAgeStr}
-            placeholder="e.g. 28"
-            placeholderTextColor="#64748B"
-            style={styles.textInput}
-          />
-
-          {/* Weight Input */}
-          <Text style={styles.inputLabel}>Weight (kg)</Text>
-          <TextInput
-            testID="input-weight"
-            keyboardType="decimal-pad"
-            value={weightStr}
-            onChangeText={setWeightStr}
-            placeholder="e.g. 70.0"
-            placeholderTextColor="#64748B"
-            style={styles.textInput}
-          />
-
-          {/* Height Input */}
-          <Text style={styles.inputLabel}>Height (cm)</Text>
-          <TextInput
-            testID="input-height"
-            keyboardType="decimal-pad"
-            value={heightStr}
-            onChangeText={setHeightStr}
-            placeholder="e.g. 175.0"
-            placeholderTextColor="#64748B"
-            style={styles.textInput}
-          />
-
-          {/* Body Fat % (Optional) */}
-          <Text style={styles.inputLabel}>Body Fat % (Optional)</Text>
-          <TextInput
-            testID="input-bodyfat"
-            keyboardType="decimal-pad"
-            value={bodyFatStr}
-            onChangeText={setBodyFatStr}
-            placeholder="e.g. 15.0"
-            placeholderTextColor="#64748B"
-            style={styles.textInput}
-          />
         </View>
       ) : null}
 
@@ -534,105 +614,109 @@ export const OnboardingWizardScreen: React.FC<OnboardingWizardScreenProps> = ({
         <View testID="step-2-goals" style={styles.stepContainer}>
           <Text style={styles.sectionHeading}>What is your primary focus?</Text>
 
-          <Pressable
-            testID="goal-cut"
-            onPress={() => setGoal("cut")}
-            style={({ pressed }) => [
-              styles.optionCard,
-              goal === "cut" ? styles.optionCardActive : null,
-              pressed ? styles.buttonPressed : null
-            ]}
-          >
-            <View style={styles.optionHeader}>
-              <Text style={styles.optionEmoji}>🔥</Text>
-              <Text style={styles.optionTitle}>Fat Loss / Cut</Text>
-            </View>
-            <Text style={styles.optionDescription}>
-              Caloric deficit (-500 kcal/day) with high-protein target to maximize fat loss while preserving lean muscle mass.
-            </Text>
-          </Pressable>
-
-          <Pressable
-            testID="goal-maintain"
-            onPress={() => setGoal("maintain")}
-            style={({ pressed }) => [
-              styles.optionCard,
-              goal === "maintain" ? styles.optionCardActive : null,
-              pressed ? styles.buttonPressed : null
-            ]}
-          >
-            <View style={styles.optionHeader}>
-              <Text style={styles.optionEmoji}>⚖️</Text>
-              <Text style={styles.optionTitle}>Maintenance</Text>
-            </View>
-            <Text style={styles.optionDescription}>
-              Caloric equilibrium with balanced macronutrients to sustain current weight, athletic conditioning, and performance.
-            </Text>
-          </Pressable>
-
-          <Pressable
-            testID="goal-bulk"
-            onPress={() => setGoal("bulk")}
-            style={({ pressed }) => [
-              styles.optionCard,
-              goal === "bulk" ? styles.optionCardActive : null,
-              pressed ? styles.buttonPressed : null
-            ]}
-          >
-            <View style={styles.optionHeader}>
-              <Text style={styles.optionEmoji}>💪</Text>
-              <Text style={styles.optionTitle}>Muscle Gain / Bulk</Text>
-            </View>
-            <Text style={styles.optionDescription}>
-              Caloric surplus (+350 kcal/day) designed to support hypertrophy, strength progression, and muscular recovery.
-            </Text>
-          </Pressable>
+          {GOAL_CARDS.map((card) => {
+            const isSelected = goal === card.id;
+            return (
+              <Pressable
+                key={card.id}
+                testID={`goal-${card.id}`}
+                onPress={() => setGoal(card.id)}
+                style={({ pressed }) => [
+                  styles.optionCard,
+                  isSelected ? styles.optionCardActive : null,
+                  pressed ? styles.buttonPressed : null
+                ]}
+              >
+                <View style={styles.optionHeader}>
+                  <View
+                    style={[
+                      styles.optionIconWrap,
+                      isSelected ? styles.optionIconWrapActive : null
+                    ]}
+                  >
+                    <AppIcon
+                      name={card.icon}
+                      size={16}
+                      color={
+                        isSelected
+                          ? theme.colors.accent
+                          : theme.colors.textSecondary
+                      }
+                    />
+                  </View>
+                  <Text style={styles.optionTitle}>{card.title}</Text>
+                  <View
+                    style={[
+                      styles.optionTag,
+                      isSelected ? styles.optionTagActive : null
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.optionTagText,
+                        isSelected ? styles.optionTagTextActive : null
+                      ]}
+                    >
+                      {card.tag}
+                    </Text>
+                  </View>
+                </View>
+                <Text style={styles.optionDescription}>{card.description}</Text>
+              </Pressable>
+            );
+          })}
         </View>
       ) : null}
 
       {/* Step 3: Frequency & Summary */}
       {currentStep === 3 ? (
         <View testID="step-3-frequency" style={styles.stepContainer}>
-          <Text style={styles.sectionHeading}>Weekly Workout Frequency</Text>
-          <Text style={styles.inputDescription}>
-            How many days per week do you plan to train?
-          </Text>
+          <View style={styles.formCard}>
+            <Text style={styles.sectionHeading}>Weekly Workout Frequency</Text>
+            <Text style={styles.inputDescription}>
+              Choose how many days per week you plan to train.
+            </Text>
 
-          {/* Frequency 1-7 Pill Selector */}
-          <View style={styles.frequencyRow}>
-            {FREQUENCY_OPTIONS.map((num) => (
-              <Pressable
-                key={num}
-                testID={`frequency-option-${num}`}
-                onPress={() => setWeeklyWorkoutFrequency(num)}
-                style={({ pressed }) => [
-                  styles.frequencyPill,
-                  weeklyWorkoutFrequency === num
-                    ? styles.frequencyPillActive
-                    : null,
-                  pressed ? styles.buttonPressed : null
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.frequencyPillText,
-                    weeklyWorkoutFrequency === num
-                      ? styles.frequencyPillTextActive
-                      : null
-                  ]}
-                >
-                  {num}d
-                </Text>
-              </Pressable>
-            ))}
+            <View style={styles.frequencyRow}>
+              {FREQUENCY_OPTIONS.map((num) => {
+                const isSelected = weeklyWorkoutFrequency === num;
+                return (
+                  <Pressable
+                    key={num}
+                    testID={`frequency-option-${num}`}
+                    onPress={() => setWeeklyWorkoutFrequency(num)}
+                    style={({ pressed }) => [
+                      styles.frequencyPill,
+                      isSelected ? styles.frequencyPillActive : null,
+                      pressed ? styles.buttonPressed : null
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.frequencyPillText,
+                        isSelected ? styles.frequencyPillTextActive : null
+                      ]}
+                    >
+                      {num}d
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
           </View>
 
           {/* Live Physiology Preview Card */}
-          <View
-            testID="onboarding-summary-card"
-            style={styles.summaryCard}
-          >
-            <Text style={styles.summaryHeading}>Physiology Blueprint Preview</Text>
+          <View testID="onboarding-summary-card" style={styles.summaryCard}>
+            <Text style={styles.summaryHeading}>
+              Physiology Blueprint Preview
+            </Text>
+
+            <View style={styles.summaryHeroCalorieRow}>
+              <Text style={styles.summaryHeroCalorie}>
+                {previewValues.calories}
+              </Text>
+              <Text style={styles.summaryHeroUnit}>kcal / day target</Text>
+            </View>
 
             <View style={styles.summaryGrid}>
               <View style={styles.summaryGridItem}>
@@ -641,10 +725,12 @@ export const OnboardingWizardScreen: React.FC<OnboardingWizardScreenProps> = ({
               </View>
               <View style={styles.summaryGridItem}>
                 <Text style={styles.summaryLabel}>TDEE</Text>
-                <Text style={styles.summaryValue}>{previewValues.tdee} kcal</Text>
+                <Text style={styles.summaryValue}>
+                  {previewValues.tdee} kcal
+                </Text>
               </View>
               <View style={styles.summaryGridItem}>
-                <Text style={styles.summaryLabel}>Target Calories</Text>
+                <Text style={styles.summaryLabel}>Target</Text>
                 <Text style={[styles.summaryValue, styles.highlightValue]}>
                   {previewValues.calories} kcal/d
                 </Text>
@@ -672,9 +758,13 @@ export const OnboardingWizardScreen: React.FC<OnboardingWizardScreenProps> = ({
               </View>
             </View>
 
-            <Text style={styles.sovereigntyNote}>
-              🔒 100% Data Sovereignty: All biometrics and nutrition targets remain encrypted locally on this device.
-            </Text>
+            <View style={styles.sovereigntyRow}>
+              <AppIcon name="lock" size={13} color={theme.colors.success} />
+              <Text style={styles.sovereigntyNote}>
+                100% Data Sovereignty: biometrics and nutrition targets remain
+                encrypted locally on this device.
+              </Text>
+            </View>
           </View>
         </View>
       ) : null}
@@ -736,301 +826,407 @@ export const OnboardingWizardScreen: React.FC<OnboardingWizardScreenProps> = ({
   );
 };
 
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: "#0B0F17"
-  },
-  scrollContent: {
-    padding: 20,
-    paddingBottom: 40
-  },
-  header: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "flex-start",
-    marginBottom: 16
-  },
-  headerTextGroup: {
-    flex: 1,
-    marginRight: 12
-  },
-  backToSignInBtn: {
-    borderWidth: 1,
-    borderColor: "#334155",
-    backgroundColor: "#0F172A",
-    borderRadius: 10,
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    alignItems: "center",
-    justifyContent: "center"
-  },
-  backToSignInBtnPressed: {
-    opacity: 0.78
-  },
-  backToSignInBtnDisabled: {
-    opacity: 0.5
-  },
-  backToSignInBtnText: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#CBD5E1"
-  },
-  title: {
-    fontSize: 22,
-    fontWeight: "700",
-    color: "#F8FAFC",
-    marginBottom: 4
-  },
-  stepSubtitle: {
-    fontSize: 13,
-    color: "#94A3B8"
-  },
-  progressBar: {
-    flexDirection: "row",
-    gap: 8,
-    marginBottom: 20
-  },
-  progressDot: {
-    flex: 1,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: "#1E293B"
-  },
-  progressDotActive: {
-    backgroundColor: "#38BDF8"
-  },
-  errorBanner: {
-    backgroundColor: "rgba(244, 63, 94, 0.15)",
-    borderColor: "#F43F5E",
-    borderWidth: 1,
-    borderRadius: 10,
-    padding: 12,
-    marginBottom: 16
-  },
-  errorText: {
-    color: "#F87171",
-    fontSize: 13,
-    fontWeight: "500"
-  },
-  stepContainer: {
-    marginBottom: 24
-  },
-  sectionHeading: {
-    fontSize: 16,
-    fontWeight: "600",
-    color: "#E2E8F0",
-    marginBottom: 14
-  },
-  optionCard: {
-    backgroundColor: "#0F172A",
-    borderColor: "#1E293B",
-    borderWidth: 1,
-    borderRadius: 14,
-    padding: 16,
-    marginBottom: 12
-  },
-  optionCardActive: {
-    borderColor: "#38BDF8",
-    backgroundColor: "#161F30"
-  },
-  optionHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    marginBottom: 6
-  },
-  optionEmoji: {
-    fontSize: 20,
-    marginRight: 10
-  },
-  optionTitle: {
-    fontSize: 16,
-    fontWeight: "600",
-    color: "#F8FAFC"
-  },
-  optionDescription: {
-    fontSize: 13,
-    color: "#94A3B8",
-    lineHeight: 18
-  },
-  inputLabel: {
-    fontSize: 13,
-    fontWeight: "500",
-    color: "#CBD5E1",
-    marginBottom: 6,
-    marginTop: 8
-  },
-  inputDescription: {
-    fontSize: 13,
-    color: "#94A3B8",
-    marginBottom: 12
-  },
-  textInput: {
-    backgroundColor: "#0F172A",
-    borderColor: "#1E293B",
-    borderWidth: 1,
-    borderRadius: 10,
-    padding: 12,
-    color: "#F8FAFC",
-    fontSize: 15,
-    marginBottom: 10
-  },
-  pillRow: {
-    flexDirection: "row",
-    gap: 8,
-    marginBottom: 12
-  },
-  pillButton: {
-    flex: 1,
-    paddingVertical: 10,
-    borderRadius: 8,
-    backgroundColor: "#0F172A",
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    alignItems: "center"
-  },
-  pillButtonActive: {
-    borderColor: "#38BDF8",
-    backgroundColor: "rgba(56, 189, 248, 0.15)"
-  },
-  pillButtonText: {
-    color: "#94A3B8",
-    fontSize: 13,
-    fontWeight: "600"
-  },
-  pillButtonTextActive: {
-    color: "#38BDF8"
-  },
-  frequencyRow: {
-    flexDirection: "row",
-    gap: 6,
-    marginBottom: 16
-  },
-  frequencyPill: {
-    flex: 1,
-    paddingVertical: 10,
-    borderRadius: 8,
-    backgroundColor: "#0F172A",
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    alignItems: "center"
-  },
-  frequencyPillActive: {
-    borderColor: "#38BDF8",
-    backgroundColor: "rgba(56, 189, 248, 0.15)"
-  },
-  frequencyPillText: {
-    color: "#94A3B8",
-    fontSize: 13,
-    fontWeight: "600"
-  },
-  frequencyPillTextActive: {
-    color: "#38BDF8"
-  },
-  summaryCard: {
-    backgroundColor: "#0F172A",
-    borderColor: "#1E293B",
-    borderWidth: 1,
-    borderRadius: 14,
-    padding: 16,
-    marginTop: 8
-  },
-  summaryHeading: {
-    fontSize: 14,
-    fontWeight: "600",
-    color: "#E2E8F0",
-    marginBottom: 12
-  },
-  summaryGrid: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    marginBottom: 14,
-    paddingBottom: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: "#1E293B"
-  },
-  summaryGridItem: {
-    flex: 1,
-    alignItems: "center"
-  },
-  summaryLabel: {
-    fontSize: 11,
-    color: "#94A3B8",
-    marginBottom: 4,
-    textTransform: "uppercase"
-  },
-  summaryValue: {
-    fontSize: 14,
-    fontWeight: "600",
-    color: "#F8FAFC"
-  },
-  highlightValue: {
-    color: "#38BDF8"
-  },
-  macroSplitRow: {
-    flexDirection: "row",
-    justifyContent: "space-around",
-    backgroundColor: "#161F30",
-    borderRadius: 10,
-    padding: 10,
-    marginBottom: 12
-  },
-  macroItem: {
-    alignItems: "center"
-  },
-  macroLabel: {
-    fontSize: 11,
-    color: "#94A3B8",
-    marginBottom: 2
-  },
-  macroValue: {
-    fontSize: 14,
-    fontWeight: "700",
-    color: "#34D399"
-  },
-  sovereigntyNote: {
-    fontSize: 11,
-    color: "#64748B",
-    lineHeight: 16,
-    fontStyle: "italic",
-    textAlign: "center"
-  },
-  footer: {
-    flexDirection: "row",
-    gap: 12,
-    marginTop: 8
-  },
-  backButton: {
-    paddingVertical: 14,
-    paddingHorizontal: 20,
-    borderRadius: 10,
-    backgroundColor: "#1E293B",
-    alignItems: "center",
-    justifyContent: "center"
-  },
-  backButtonText: {
-    color: "#E2E8F0",
-    fontSize: 15,
-    fontWeight: "600"
-  },
-  nextButton: {
-    flex: 1,
-    paddingVertical: 14,
-    paddingHorizontal: 20,
-    borderRadius: 10,
-    backgroundColor: "#38BDF8",
-    alignItems: "center",
-    justifyContent: "center"
-  },
-  nextButtonFull: {
-    flex: 1
-  },
-  nextButtonText: {
-    color: "#0B0F17",
-    fontSize: 15,
-    fontWeight: "700"
-  },
-  buttonPressed: {
-    opacity: 0.75
-  }
-});
+function createStyles(theme: ThemeTokens) {
+  const { colors, radii, shadows, typography } = theme;
+  return StyleSheet.create({
+    container: {
+      flex: 1,
+      backgroundColor: colors.bg
+    },
+    scrollContent: {
+      padding: 20,
+      paddingBottom: 40
+    },
+    header: {
+      flexDirection: "row",
+      justifyContent: "space-between",
+      alignItems: "flex-start",
+      marginBottom: 14,
+      gap: 10
+    },
+    headerTextGroup: {
+      flex: 1
+    },
+    stepSubtitle: {
+      fontSize: 11,
+      fontWeight: "700",
+      letterSpacing: 0.6,
+      textTransform: "uppercase",
+      color: colors.accent,
+      marginBottom: 4
+    },
+    title: {
+      fontSize: 22,
+      lineHeight: 28,
+      fontWeight: "800",
+      color: colors.textPrimary,
+      letterSpacing: -0.4
+    },
+    backToSignInBtn: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 5,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.surface,
+      borderRadius: radii.pill,
+      paddingVertical: 7,
+      paddingHorizontal: 11
+    },
+    backToSignInBtnDisabled: {
+      opacity: 0.5
+    },
+    backToSignInBtnText: {
+      fontSize: 11,
+      fontWeight: "600",
+      color: colors.textSecondary
+    },
+    progressBar: {
+      flexDirection: "row",
+      gap: 6,
+      marginBottom: 20
+    },
+    progressSegment: {
+      flex: 1,
+      height: 4,
+      borderRadius: radii.pill,
+      backgroundColor: colors.border
+    },
+    progressSegmentActive: {
+      backgroundColor: colors.accent
+    },
+    errorBanner: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+      backgroundColor: colors.dangerSoft,
+      borderWidth: 1,
+      borderColor: colors.danger,
+      borderRadius: radii.md,
+      padding: 12,
+      marginBottom: 16
+    },
+    errorText: {
+      color: colors.danger,
+      fontSize: 13,
+      fontWeight: "600",
+      flex: 1
+    },
+    stepContainer: {
+      marginBottom: 20
+    },
+    formCard: {
+      backgroundColor: colors.surface,
+      borderRadius: radii.lg,
+      borderWidth: 1,
+      borderColor: colors.border,
+      padding: 16,
+      marginBottom: 14,
+      ...shadows.card
+    },
+    sectionHeading: {
+      fontSize: 15,
+      fontWeight: "700",
+      color: colors.textPrimary,
+      marginBottom: 12
+    },
+    inputLabel: {
+      fontSize: 12,
+      fontWeight: "600",
+      color: colors.textSecondary,
+      marginBottom: 6,
+      marginTop: 10
+    },
+    inputDescription: {
+      fontSize: 13,
+      color: colors.textSecondary,
+      marginBottom: 14,
+      lineHeight: 18
+    },
+    pillRow: {
+      flexDirection: "row",
+      gap: 8,
+      marginBottom: 4
+    },
+    pillButton: {
+      flex: 1,
+      minHeight: 42,
+      borderRadius: radii.md,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.surfaceMuted,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    pillButtonActive: {
+      backgroundColor: colors.accentSoft,
+      borderColor: colors.accent
+    },
+    pillButtonText: {
+      fontSize: 13,
+      fontWeight: "600",
+      color: colors.textSecondary
+    },
+    pillButtonTextActive: {
+      color: colors.accent,
+      fontWeight: "700"
+    },
+    inputFieldRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      backgroundColor: colors.surfaceMuted,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: radii.md,
+      paddingLeft: 14,
+      paddingRight: 8,
+      minHeight: 46
+    },
+    textInputInline: {
+      ...typography.tabularNums,
+      flex: 1,
+      fontSize: 15,
+      fontWeight: "600",
+      color: colors.textPrimary,
+      paddingVertical: 10
+    },
+    unitPill: {
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: radii.sm,
+      paddingHorizontal: 8,
+      paddingVertical: 4
+    },
+    unitPillText: {
+      fontSize: 11,
+      fontWeight: "700",
+      color: colors.textMuted
+    },
+    optionCard: {
+      backgroundColor: colors.surface,
+      borderRadius: radii.lg,
+      borderWidth: 1.5,
+      borderColor: colors.border,
+      padding: 16,
+      marginBottom: 12,
+      ...shadows.card
+    },
+    optionCardActive: {
+      borderColor: colors.accent,
+      backgroundColor: colors.accentSoft
+    },
+    optionHeader: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 10,
+      marginBottom: 8
+    },
+    optionIconWrap: {
+      width: 32,
+      height: 32,
+      borderRadius: radii.sm,
+      backgroundColor: colors.surfaceMuted,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    optionIconWrapActive: {
+      backgroundColor: colors.surface
+    },
+    optionTitle: {
+      flex: 1,
+      fontSize: 15,
+      fontWeight: "700",
+      color: colors.textPrimary
+    },
+    optionTag: {
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.pill,
+      paddingHorizontal: 8,
+      paddingVertical: 3
+    },
+    optionTagActive: {
+      backgroundColor: colors.surface
+    },
+    optionTagText: {
+      ...typography.tabularNums,
+      fontSize: 11,
+      fontWeight: "700",
+      color: colors.textSecondary
+    },
+    optionTagTextActive: {
+      color: colors.accent
+    },
+    optionDescription: {
+      fontSize: 13,
+      color: colors.textSecondary,
+      lineHeight: 19
+    },
+    frequencyRow: {
+      flexDirection: "row",
+      gap: 6
+    },
+    frequencyPill: {
+      flex: 1,
+      minHeight: 42,
+      borderRadius: radii.md,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.surfaceMuted,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    frequencyPillActive: {
+      backgroundColor: colors.accent,
+      borderColor: colors.accent
+    },
+    frequencyPillText: {
+      ...typography.tabularNums,
+      fontSize: 13,
+      fontWeight: "700",
+      color: colors.textSecondary
+    },
+    frequencyPillTextActive: {
+      color: colors.accentText
+    },
+    summaryCard: {
+      backgroundColor: colors.surface,
+      borderRadius: radii.lg,
+      borderWidth: 1,
+      borderColor: colors.border,
+      padding: 16,
+      ...shadows.card
+    },
+    summaryHeading: {
+      fontSize: 12,
+      fontWeight: "700",
+      letterSpacing: 0.5,
+      textTransform: "uppercase",
+      color: colors.textMuted,
+      marginBottom: 8
+    },
+    summaryHeroCalorieRow: {
+      flexDirection: "row",
+      alignItems: "baseline",
+      gap: 6,
+      marginBottom: 14
+    },
+    summaryHeroCalorie: {
+      ...typography.tabularNums,
+      fontSize: 30,
+      fontWeight: "800",
+      color: colors.accent,
+      letterSpacing: -0.6
+    },
+    summaryHeroUnit: {
+      fontSize: 13,
+      fontWeight: "600",
+      color: colors.textSecondary
+    },
+    summaryGrid: {
+      flexDirection: "row",
+      gap: 8,
+      marginBottom: 10
+    },
+    summaryGridItem: {
+      flex: 1,
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.md,
+      padding: 10
+    },
+    summaryLabel: {
+      fontSize: 11,
+      fontWeight: "600",
+      color: colors.textMuted,
+      marginBottom: 3
+    },
+    summaryValue: {
+      ...typography.tabularNums,
+      fontSize: 13,
+      fontWeight: "700",
+      color: colors.textPrimary
+    },
+    highlightValue: {
+      color: colors.accent
+    },
+    macroSplitRow: {
+      flexDirection: "row",
+      gap: 8,
+      marginBottom: 14
+    },
+    macroItem: {
+      flex: 1,
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: radii.md,
+      padding: 10,
+      alignItems: "center"
+    },
+    macroLabel: {
+      fontSize: 11,
+      fontWeight: "600",
+      color: colors.textMuted,
+      marginBottom: 2
+    },
+    macroValue: {
+      ...typography.tabularNums,
+      fontSize: 15,
+      fontWeight: "800",
+      color: colors.success
+    },
+    sovereigntyRow: {
+      flexDirection: "row",
+      alignItems: "flex-start",
+      gap: 6,
+      backgroundColor: colors.successSoft,
+      borderRadius: radii.md,
+      padding: 10
+    },
+    sovereigntyNote: {
+      flex: 1,
+      fontSize: 11,
+      color: colors.success,
+      lineHeight: 16,
+      fontWeight: "600"
+    },
+    footer: {
+      flexDirection: "row",
+      gap: 10,
+      marginTop: 4
+    },
+    backButton: {
+      minHeight: 48,
+      paddingHorizontal: 20,
+      borderRadius: radii.md,
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.borderStrong,
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    backButtonText: {
+      fontSize: 14,
+      fontWeight: "700",
+      color: colors.textPrimary
+    },
+    nextButton: {
+      flex: 1,
+      minHeight: 48,
+      borderRadius: radii.md,
+      backgroundColor: colors.accent,
+      alignItems: "center",
+      justifyContent: "center",
+      paddingHorizontal: 16
+    },
+    nextButtonFull: {
+      flex: 1
+    },
+    nextButtonText: {
+      fontSize: 14,
+      fontWeight: "700",
+      color: colors.accentText
+    },
+    buttonPressed: {
+      opacity: 0.78
+    }
+  });
+}
