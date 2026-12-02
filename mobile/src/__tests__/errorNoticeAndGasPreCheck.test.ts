@@ -403,6 +403,21 @@ async function flushMicrotasks(rounds = 12): Promise<void> {
   }
 }
 
+async function waitForRenderCondition<P>(
+  component: React.FC<P>,
+  props: P,
+  predicate: (tree: React.ReactNode) => boolean,
+  timeoutMs: number = 2500
+): Promise<React.ReactNode> {
+  const deadline = Date.now() + timeoutMs;
+  let tree = renderWithHarness(component, props);
+  while (!predicate(tree) && Date.now() < deadline) {
+    await flushMicrotasks(8);
+    tree = renderWithHarness(component, props);
+  }
+  return tree;
+}
+
 interface Deferred<T> {
   readonly promise: Promise<T>;
   readonly resolve: (value: T) => void;
@@ -1028,8 +1043,11 @@ describe("R1 (#6) ErrorNoticeModal, Gas Pre-Check UI & Async finally Guards", ()
       expect(logBtn).not.toBeNull();
       expect(logBtn!.disabled).toBe(false);
       (logBtn!.onPress as () => void)();
-      await flushMicrotasks(10);
-      tree = renderWithHarness(MicroCheckInScreen, props);
+      tree = await waitForRenderCondition(
+        MicroCheckInScreen,
+        props,
+        (currentTree) => findByLabel(currentTree, "Log Food Portion")?.disabled === false
+      );
 
       const logBtnAfter = findByLabel(tree, "Log Food Portion");
       expect(logBtnAfter!.disabled).toBe(false);
@@ -1047,8 +1065,13 @@ describe("R1 (#6) ErrorNoticeModal, Gas Pre-Check UI & Async finally Guards", ()
       const exerciseBtn = findByLabel(tree, `Toggle Exercise ${firstExerciseName}`);
       expect(exerciseBtn).not.toBeNull();
       (exerciseBtn!.onPress as () => void)();
-      await flushMicrotasks(10);
-      tree = renderWithHarness(MicroCheckInScreen, throwingProps);
+      tree = await waitForRenderCondition(
+        MicroCheckInScreen,
+        throwingProps,
+        (currentTree) =>
+          findByLabel(currentTree, `Toggle Exercise ${firstExerciseName}`)
+            ?.disabled === false && onError.mock.calls.length > 0
+      );
 
       const exerciseBtnAfter = findByLabel(
         tree,

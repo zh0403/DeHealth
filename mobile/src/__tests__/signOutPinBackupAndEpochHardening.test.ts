@@ -318,6 +318,7 @@ import App, {
   clearInFlightE2eeKeyDerivations,
   restoreOrHydrateScopedVaultOnSignIn
 } from "../../App";
+import { AppWalkthroughModal } from "../components/AppWalkthroughModal";
 import { GooglePinRecoveryModal } from "../components/GooglePinRecoveryModal";
 import { StreakFlameHeader } from "../components/StreakFlameHeader";
 import { DashboardScreen } from "../screens/DashboardScreen";
@@ -887,8 +888,70 @@ describe("Sign-Out RPC Cancellation, PIN Backup Errors & Session Epoch Hardening
     const checkInEl = findElementByType(tree, MicroCheckInScreen);
     expect(checkInEl).not.toBeNull();
     expect(checkInEl!.props.currentNonce).toBe(2n);
+
+    // Verify persistent tab mounting + Dashboard Quick Guide replay switching cleanly to Check-In
+    const dashTabB = findTabButton(tree, "Dashboard Tab");
+    expect(dashTabB).not.toBeNull();
+    (dashTabB!.props.onPress as () => void)();
+    await flushMicrotasks(6);
+    tree = renderApp();
+
+    // Check-In stays mounted (hidden via display:none) while Dashboard is active
+    const checkInPanelHidden = findElementByTestId(tree, "tab-panel-checkin");
+    const dashPanelVisible = findElementByTestId(tree, "tab-panel-dashboard");
+    expect(checkInPanelHidden).not.toBeNull();
+    expect(
+      (checkInPanelHidden!.props.style as { readonly display?: string })?.display
+    ).toBe("none");
+    expect(dashPanelVisible).not.toBeNull();
+    expect(
+      (dashPanelVisible!.props.style as { readonly display?: string })?.display
+    ).toBeUndefined();
+
+    // Replaying Quick Guide from Dashboard switches activeTab to checkin and opens Spotlight Tour
+    const dashForReplay = findElementByType(tree, DashboardScreen);
+    expect(dashForReplay).not.toBeNull();
+    (dashForReplay!.props.onOpenWalkthrough as () => void)();
+    await flushMicrotasks(6);
+    tree = renderApp();
+
+    const checkInPanelVisible = findElementByTestId(tree, "tab-panel-checkin");
+    expect(
+      (checkInPanelVisible!.props.style as { readonly display?: string })?.display
+    ).toBeUndefined();
+    const walkthroughModal = findElementByType(tree, AppWalkthroughModal);
+    expect(walkthroughModal).not.toBeNull();
+    expect(walkthroughModal!.props.visible).toBe(true);
+    expect(walkthroughModal!.props.targetRegistry).toBeDefined();
   }, 20_000);
 });
+
+function findElementByTestId(
+  node: React.ReactNode,
+  testID: string
+): React.ReactElement<Record<string, unknown>> | null {
+  if (!node || typeof node !== "object") {
+    return null;
+  }
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = findElementByTestId(child, testID);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (React.isValidElement(node)) {
+    const props = node.props as {
+      testID?: string;
+      children?: React.ReactNode;
+    };
+    if (props.testID === testID) {
+      return node as React.ReactElement<Record<string, unknown>>;
+    }
+    return findElementByTestId(props.children, testID);
+  }
+  return null;
+}
 
 function findTabButton(
   node: React.ReactNode,

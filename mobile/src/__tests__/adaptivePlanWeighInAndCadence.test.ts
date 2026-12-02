@@ -878,8 +878,9 @@ describe("M2 R2+R3: Rolling Weigh-In Adaptation, Storage Timestamp & Live Cadenc
 
       expect(freshMarkup).toContain("Day 3 of 14");
       expect(freshMarkup).toContain("0%");
-      // Only Day 3 is active (not completed, no proof signed, 0 streak) -> no flames in cadence pills
-      expect(freshMarkup).toContain("🔥 0 Days Active");
+      // Only Day 3 is active (not completed, no proof signed, 0 streak) -> no raw fire emoji anywhere
+      expect(freshMarkup).toContain("0 Days Active");
+      expect(freshMarkup).not.toContain("🔥");
       const freshTree = renderWithHarness(DashboardScreen, {
         streakCount: 0,
         tokenBalanceDht: "0.0",
