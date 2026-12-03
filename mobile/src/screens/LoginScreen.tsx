@@ -2,6 +2,7 @@ import { Address } from "@dehealth/shared";
 import React, { useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { AppIcon } from "../components/AppIcon";
+import { BrandMark } from "../components/BrandMark";
 import { WalletConnectQrModal } from "../components/WalletConnectQrModal";
 import { ThemeTokens, useTheme } from "../theme";
 
@@ -142,8 +143,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
       {/* Editorial Brand Hero */}
       <View style={styles.heroSection}>
-        <View style={styles.brandIconBadge}>
-          <AppIcon name="activity" size={26} color={theme.colors.accent} />
+        <View style={styles.brandMarkWrap}>
+          <BrandMark size={64} testID="login-brand-mark" />
         </View>
         <Text style={styles.title}>DeHealth Protocol</Text>
         <Text style={styles.subtitle}>
@@ -329,13 +330,8 @@ function createStyles(theme: ThemeTokens) {
     heroSection: {
       marginBottom: 24
     },
-    brandIconBadge: {
-      width: 48,
-      height: 48,
-      borderRadius: radii.lg,
-      backgroundColor: colors.accentSoft,
-      alignItems: "center",
-      justifyContent: "center",
+    brandMarkWrap: {
+      alignSelf: "flex-start",
       marginBottom: 14
     },
     title: {

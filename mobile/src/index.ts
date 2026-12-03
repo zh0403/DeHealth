@@ -28,5 +28,6 @@ export * from "./components/GooglePinRecoveryModal";
 export * from "./components/AppWalkthroughModal";
 export * from "./components/SkeletonBlock";
 export * from "./components/AppIcon";
+export * from "./components/BrandMark";
 export * from "./theme";
 export * from "./utils/qrMatrix";

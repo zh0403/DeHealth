@@ -5,6 +5,7 @@ import { formatShortAddress } from "../services/authService";
 import { ThemeTokens, useTheme } from "../theme";
 import { AppIcon } from "./AppIcon";
 import { SpotlightTargetRegistry } from "./AppWalkthroughModal";
+import { BrandMark } from "./BrandMark";
 import { copyWalletAddressToClipboard } from "./ErrorNoticeModal";
 
 export interface StreakFlameHeaderProps {
@@ -91,9 +92,7 @@ export const StreakFlameHeader: React.FC<StreakFlameHeaderProps> = ({
       {/* Row 1: Brand Identity + Theme Toggle & 1-Tap Copyable Wallet Pill */}
       <View testID="header-primary-row" style={styles.topRow}>
         <View style={styles.brandGroup}>
-          <View style={styles.brandMark}>
-            <AppIcon name="activity" size={14} color={theme.colors.accent} />
-          </View>
+          <BrandMark size={26} testID="header-brand-mark" />
           <Text style={styles.brandTitle} numberOfLines={1}>
             DeHealth
           </Text>
@@ -243,14 +242,6 @@ function createStyles(theme: ThemeTokens) {
       gap: 6,
       flexShrink: 1,
       minWidth: 0
-    },
-    brandMark: {
-      width: 24,
-      height: 24,
-      borderRadius: radii.sm,
-      backgroundColor: colors.accentSoft,
-      alignItems: "center",
-      justifyContent: "center"
     },
     brandTitle: {
       fontSize: 15,
