@@ -755,7 +755,7 @@ describe("Ephemeral Daily Buffer & Dual-Mode Check-In Suite", () => {
       expect(hasText(tree, "Calorie & Macro Calculator")).toBe(true);
       expect(hasText(tree, "Workout Checklist")).toBe(true);
       expect(hasText(tree, "Daily Step Counter")).toBe(true);
-      expect(findByLabel(tree, "Portion grams input")).not.toBeNull();
+      expect(findByLabel(tree, "Portion g input")).not.toBeNull();
       expect(findByLabel(tree, "Manual step count input")).not.toBeNull();
       expect(hasText(tree, "11:59 PM daily settlement reminder")).toBe(true);
 
@@ -924,7 +924,7 @@ describe("Ephemeral Daily Buffer & Dual-Mode Check-In Suite", () => {
       let tree = renderWithHarness(MicroCheckInScreen, session1Props);
       await flushMicrotasks(10);
 
-      (findByLabel(tree, "Portion grams input")!.onChangeText as (v: string) => void)(
+      (findByLabel(tree, "Portion g input")!.onChangeText as (v: string) => void)(
         "200"
       );
       tree = renderWithHarness(MicroCheckInScreen, session1Props);
@@ -1346,7 +1346,7 @@ describe("Ephemeral Daily Buffer & Dual-Mode Check-In Suite", () => {
       expect(hasText(tree, "2 eggs Whole Egg")).toBe(true);
       const qtyInput = findByTestId(tree, "portion-quantity-input");
       expect(qtyInput?.value).toBe("2");
-      expect(qtyInput?.accessibilityLabel).toBe("Portion grams input");
+      expect(qtyInput?.accessibilityLabel).toBe("Portion eggs input");
 
       // Log 2 eggs
       const logBtn = findByLabel(tree, "Log Food Portion");
@@ -1497,6 +1497,385 @@ describe("Ephemeral Daily Buffer & Dual-Mode Check-In Suite", () => {
       tree = renderWithHarness(MicroCheckInScreen, detailedProps);
 
       expect(hasText(tree, "2 meals logged")).toBe(true);
+    });
+  });
+
+  describe("MicroCheckInScreen Functional, Validation & Accessibility Regressions (F5, F7, F8, F9, F12)", () => {
+    it("F5: aligns Daily Summary nutrition tile count and singular/plural log label while preserving detailed breakdown", async () => {
+      const props: MicroCheckInScreenProps = {
+        userAddress: wallet.address as Address,
+        verifyingContract: TEST_GATE_ADDRESS,
+        currentStreak: 1,
+        currentNonce: 0n,
+        signer: wallet,
+        dailyPlan: emptyDay,
+        cycleId,
+        vaultSecretHex: TEST_SECRET,
+        currentDateKey: "2026-11-21",
+        initialCheckInMode: "detailed",
+        initialStepCount: 0,
+        initialStepSource: "manual-fallback",
+        initialPedometerAvailable: false,
+        onDispatchSignedClaim: vi.fn().mockResolvedValue(undefined)
+      };
+
+      let tree = renderWithHarness(MicroCheckInScreen, props);
+      await flushMicrotasks(10);
+
+      // 0 logs -> "0logs" in tile + "0 meals • 0 food items" in breakdown
+      let noticeText = extractText(
+        findByTestId(tree, "ephemeral-buffer-notice")!.children as React.ReactNode
+      );
+      expect(noticeText).toContain("0logs");
+      expect(noticeText).toContain("0 meals • 0 food items");
+
+      // Log 1 detailed food item -> tile shows "1" over "log" (NOT "1" over "0 meals")
+      (findByLabel(tree, "Log Food Portion")!.onPress as () => void)();
+      await flushMicrotasks(12);
+      tree = renderWithHarness(MicroCheckInScreen, props);
+
+      noticeText = extractText(
+        findByTestId(tree, "ephemeral-buffer-notice")!.children as React.ReactNode
+      );
+      expect(noticeText).toContain("1log");
+      expect(noticeText).not.toContain("1logs");
+      expect(noticeText).toContain("0 meals • 1 food item");
+
+      // Log a 2nd detailed food item -> tile shows "2" over "logs", breakdown preserves "0 meals • 2 food items"
+      const eggChip = findByTestId(tree, "food-preset-chip-preset_whole_egg");
+      (eggChip!.onPress as () => void)();
+      tree = renderWithHarness(MicroCheckInScreen, props);
+      (findByLabel(tree, "Log Food Portion")!.onPress as () => void)();
+      await flushMicrotasks(12);
+      tree = renderWithHarness(MicroCheckInScreen, props);
+
+      noticeText = extractText(
+        findByTestId(tree, "ephemeral-buffer-notice")!.children as React.ReactNode
+      );
+      expect(noticeText).toContain("2logs");
+      expect(noticeText).toContain("0 meals • 2 food items");
+    });
+
+    it("F7: hides Trigger L2 Reward Mint when a live Arbitrum Sepolia tx hash is confirmed, and keeps it visible in demo/offline mode", async () => {
+      const unlockedDay: DailyPlan = {
+        ...emptyDay,
+        loggedCaloriesKcal: 330,
+        exercises: emptyDay.exercises.map((ex, idx) =>
+          idx === 0 ? { ...ex, completed: true } : ex
+        )
+      };
+      const liveTxHash =
+        "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+      const liveProps: MicroCheckInScreenProps = {
+        userAddress: wallet.address as Address,
+        verifyingContract: TEST_GATE_ADDRESS,
+        currentStreak: 2,
+        currentNonce: 0n,
+        signer: wallet,
+        dailyPlan: unlockedDay,
+        cycleId,
+        vaultSecretHex: TEST_SECRET,
+        currentDateKey: "2026-11-21",
+        initialStepCount: 0,
+        initialStepSource: "manual-fallback",
+        initialPedometerAvailable: false,
+        lastClaimMode: "live",
+        lastTxHash: liveTxHash,
+        lastExplorerUrl: `https://sepolia.arbiscan.io/tx/${liveTxHash}`,
+        onDispatchSignedClaim: vi.fn().mockResolvedValue(undefined)
+      };
+
+      let tree = renderWithHarness(MicroCheckInScreen, liveProps);
+      const signBtn = findByTestId(tree, "checkin-sign-proof-btn");
+      expect(signBtn?.disabled).toBe(false);
+      (signBtn!.onPress as () => void)();
+      await flushMicrotasks(15);
+      tree = renderWithHarness(MicroCheckInScreen, liveProps);
+
+      expect(hasText(tree, "Daily Ring Closed! +10 $DHT")).toBe(true);
+      expect(hasText(tree, "Trigger L2 Reward Mint")).toBe(false);
+      expect(hasText(tree, "Inspect Proof")).toBe(true);
+      expect(
+        hasText(tree, "Confirmed on Arbitrum Sepolia (10.0 $DHT Minted)")
+      ).toBe(true);
+
+      // Local-fallback (demo/offline) mode keeps Trigger L2 Reward Mint visible
+      resetHarness();
+      const demoProps: MicroCheckInScreenProps = {
+        ...liveProps,
+        lastClaimMode: "local-fallback",
+        lastTxHash: null,
+        lastExplorerUrl: null
+      };
+      tree = renderWithHarness(MicroCheckInScreen, demoProps);
+      (findByTestId(tree, "checkin-sign-proof-btn")!.onPress as () => void)();
+      await flushMicrotasks(15);
+      tree = renderWithHarness(MicroCheckInScreen, demoProps);
+
+      expect(hasText(tree, "Trigger L2 Reward Mint")).toBe(true);
+      expect(hasText(tree, "Inspect Proof")).toBe(true);
+    });
+
+    it("F8: supports 1-tap Undo for Quick Workout (hidden once proof is locked) and backdrop dismiss on Proof Inspector Modal", async () => {
+      const onUpdateDailyPlan = vi.fn();
+      const props: MicroCheckInScreenProps = {
+        userAddress: wallet.address as Address,
+        verifyingContract: TEST_GATE_ADDRESS,
+        currentStreak: 1,
+        currentNonce: 0n,
+        signer: wallet,
+        dailyPlan: emptyDay,
+        cycleId,
+        vaultSecretHex: TEST_SECRET,
+        currentDateKey: "2026-11-21",
+        initialStepCount: 0,
+        initialStepSource: "manual-fallback",
+        initialPedometerAvailable: false,
+        onUpdateDailyPlan,
+        onDispatchSignedClaim: vi.fn().mockResolvedValue(undefined)
+      };
+
+      let tree = renderWithHarness(MicroCheckInScreen, props);
+      expect(findByTestId(tree, "quick-workout-undo-btn")).toBeNull();
+
+      // Mark Express Workout Done -> Undo button appears in Quick Check mode
+      (findByTestId(tree, "quick-workout-done-btn")!.onPress as () => void)();
+      await flushMicrotasks(15);
+      tree = renderWithHarness(MicroCheckInScreen, props);
+
+      const undoWorkoutBtn = findByTestId(tree, "quick-workout-undo-btn");
+      expect(undoWorkoutBtn).not.toBeNull();
+      expect(undoWorkoutBtn?.accessibilityRole).toBe("button");
+
+      // Tap Undo -> reverts exercises to 0/N and updates ephemeral buffer
+      (undoWorkoutBtn!.onPress as () => void)();
+      await flushMicrotasks(15);
+      tree = renderWithHarness(MicroCheckInScreen, props);
+
+      expect(findByTestId(tree, "quick-workout-undo-btn")).toBeNull();
+      const revertedPlan = onUpdateDailyPlan.mock.calls.at(-1)?.[0] as DailyPlan;
+      expect(revertedPlan.exercises.every((ex) => !ex.completed)).toBe(true);
+      const bufferAfterUndo = await getDailyEphemeralLogBuffer();
+      expect(
+        bufferAfterUndo?.exerciseTicks.every((tick) => tick.completed === false)
+      ).toBe(true);
+
+      // Re-complete workout, then sign proof -> Undo button hidden once proof is locked
+      (findByTestId(tree, "quick-workout-done-btn")!.onPress as () => void)();
+      await flushMicrotasks(15);
+      tree = renderWithHarness(MicroCheckInScreen, props);
+      expect(findByTestId(tree, "quick-workout-undo-btn")).not.toBeNull();
+
+      (findByTestId(tree, "checkin-sign-proof-btn")!.onPress as () => void)();
+      await flushMicrotasks(15);
+      tree = renderWithHarness(MicroCheckInScreen, props);
+      expect(findByTestId(tree, "quick-workout-undo-btn")).toBeNull();
+
+      // Open Proof Payload Inspector Modal
+      const inspectBtn = findElement(
+        tree,
+        (elProps) =>
+          typeof elProps.onPress === "function" &&
+          hasText(elProps.children as React.ReactNode, "Inspect Proof")
+      );
+      expect(inspectBtn).not.toBeNull();
+      (inspectBtn!.onPress as () => void)();
+      tree = renderWithHarness(MicroCheckInScreen, props);
+
+      const getModalVisible = (currentTree: React.ReactNode): unknown =>
+        findElement(
+          currentTree,
+          (elProps) =>
+            typeof elProps.visible === "boolean" &&
+            typeof elProps.onRequestClose === "function"
+        )?.visible;
+
+      expect(getModalVisible(tree)).toBe(true);
+
+      // Tapping inside modal card stops propagation and does NOT dismiss modal
+      const modalCard = findByTestId(tree, "proof-modal-card");
+      expect(modalCard).not.toBeNull();
+      const stopPropagation = vi.fn();
+      (modalCard!.onPress as (ev: { stopPropagation: () => void }) => void)({
+        stopPropagation
+      });
+      tree = renderWithHarness(MicroCheckInScreen, props);
+      expect(stopPropagation).toHaveBeenCalledTimes(1);
+      expect(getModalVisible(tree)).toBe(true);
+
+      // Tapping modal backdrop dismisses modal
+      const modalBackdrop = findByTestId(tree, "proof-modal-backdrop");
+      expect(modalBackdrop).not.toBeNull();
+      (modalBackdrop!.onPress as () => void)();
+      tree = renderWithHarness(MicroCheckInScreen, props);
+      expect(getModalVisible(tree)).toBe(false);
+    });
+
+    it("F9: shows inline portionInputError with polite live region and clears on input change or valid log", async () => {
+      const props: MicroCheckInScreenProps = {
+        userAddress: wallet.address as Address,
+        verifyingContract: TEST_GATE_ADDRESS,
+        currentStreak: 1,
+        currentNonce: 0n,
+        signer: wallet,
+        dailyPlan: emptyDay,
+        cycleId,
+        vaultSecretHex: TEST_SECRET,
+        currentDateKey: "2026-11-21",
+        initialCheckInMode: "detailed",
+        initialStepCount: 0,
+        initialStepSource: "manual-fallback",
+        initialPedometerAvailable: false,
+        onDispatchSignedClaim: vi.fn().mockResolvedValue(undefined)
+      };
+
+      let tree = renderWithHarness(MicroCheckInScreen, props);
+      await flushMicrotasks(10);
+
+      // statusStep announces updates politely
+      const statusNode = findByTestId(tree, "checkin-status-step");
+      expect(statusNode?.accessibilityLiveRegion).toBe("polite");
+      expect(findByTestId(tree, "portion-input-error")).toBeNull();
+
+      // Enter invalid portion ("0") and submit -> renders inline error with polite live region
+      (
+        findByTestId(tree, "portion-quantity-input")!.onChangeText as (
+          val: string
+        ) => void
+      )("0");
+      tree = renderWithHarness(MicroCheckInScreen, props);
+      (findByLabel(tree, "Log Food Portion")!.onPress as () => void)();
+      tree = renderWithHarness(MicroCheckInScreen, props);
+
+      const errorNode = findByTestId(tree, "portion-input-error");
+      expect(errorNode).not.toBeNull();
+      expect(errorNode?.accessibilityLiveRegion).toBe("polite");
+      expect(extractText(errorNode!.children as React.ReactNode)).toContain(
+        "Please enter a valid portion amount in g (> 0)."
+      );
+
+      // Editing the input clears inline error immediately
+      (
+        findByTestId(tree, "portion-quantity-input")!.onChangeText as (
+          val: string
+        ) => void
+      )("150");
+      tree = renderWithHarness(MicroCheckInScreen, props);
+      expect(findByTestId(tree, "portion-input-error")).toBeNull();
+
+      // Trigger error again with negative value, then clear via quick portion button & valid log
+      (
+        findByTestId(tree, "portion-quantity-input")!.onChangeText as (
+          val: string
+        ) => void
+      )("-10");
+      tree = renderWithHarness(MicroCheckInScreen, props);
+      (findByLabel(tree, "Log Food Portion")!.onPress as () => void)();
+      tree = renderWithHarness(MicroCheckInScreen, props);
+      expect(findByTestId(tree, "portion-input-error")).not.toBeNull();
+
+      (findByTestId(tree, "portion-quick-btn-200")!.onPress as () => void)();
+      tree = renderWithHarness(MicroCheckInScreen, props);
+      expect(findByTestId(tree, "portion-input-error")).toBeNull();
+
+      (findByLabel(tree, "Log Food Portion")!.onPress as () => void)();
+      await flushMicrotasks(12);
+      tree = renderWithHarness(MicroCheckInScreen, props);
+      expect(findByTestId(tree, "portion-input-error")).toBeNull();
+    });
+
+    it("F12: exposes checkbox roles on exercises, button+selected state on preset/portion chips, and dynamic unit label on portion input", async () => {
+      const props: MicroCheckInScreenProps = {
+        userAddress: wallet.address as Address,
+        verifyingContract: TEST_GATE_ADDRESS,
+        currentStreak: 1,
+        currentNonce: 0n,
+        signer: wallet,
+        dailyPlan: emptyDay,
+        cycleId,
+        vaultSecretHex: TEST_SECRET,
+        currentDateKey: "2026-11-21",
+        initialCheckInMode: "detailed",
+        initialStepCount: 0,
+        initialStepSource: "manual-fallback",
+        initialPedometerAvailable: false,
+        onDispatchSignedClaim: vi.fn().mockResolvedValue(undefined)
+      };
+
+      let tree = renderWithHarness(MicroCheckInScreen, props);
+      await flushMicrotasks(10);
+
+      // Exercise rows expose checkbox role & checked state
+      const firstExercise = emptyDay.exercises[0]!;
+      let exerciseRow = findByLabel(tree, `Toggle Exercise ${firstExercise.name}`);
+      expect(exerciseRow?.accessibilityRole).toBe("checkbox");
+      expect(exerciseRow?.accessibilityState).toEqual({
+        checked: false,
+        disabled: false
+      });
+
+      (exerciseRow!.onPress as () => void)();
+      await flushMicrotasks(12);
+      tree = renderWithHarness(MicroCheckInScreen, props);
+
+      exerciseRow = findByLabel(tree, `Toggle Exercise ${firstExercise.name}`);
+      expect(exerciseRow?.accessibilityRole).toBe("checkbox");
+      expect(exerciseRow?.accessibilityState).toEqual({
+        checked: true,
+        disabled: false
+      });
+
+      // Food preset chips & portion quick buttons expose button role & selected state
+      const chickenChip = findByTestId(
+        tree,
+        "food-preset-chip-preset_chicken_breast"
+      );
+      const eggChip = findByTestId(tree, "food-preset-chip-preset_whole_egg");
+      expect(chickenChip?.accessibilityRole).toBe("button");
+      expect(chickenChip?.accessibilityState).toEqual({ selected: true });
+      expect(eggChip?.accessibilityRole).toBe("button");
+      expect(eggChip?.accessibilityState).toEqual({ selected: false });
+
+      const quick150 = findByTestId(tree, "portion-quick-btn-150");
+      const quick200 = findByTestId(tree, "portion-quick-btn-200");
+      expect(quick150?.accessibilityRole).toBe("button");
+      expect(quick150?.accessibilityState).toEqual({ selected: true });
+      expect(quick200?.accessibilityRole).toBe("button");
+      expect(quick200?.accessibilityState).toEqual({ selected: false });
+
+      // Dynamic accessibilityLabel tracks selected preset unit
+      expect(
+        findByTestId(tree, "portion-quantity-input")?.accessibilityLabel
+      ).toBe("Portion g input");
+
+      (eggChip!.onPress as () => void)();
+      tree = renderWithHarness(MicroCheckInScreen, props);
+      expect(
+        findByTestId(tree, "food-preset-chip-preset_whole_egg")
+          ?.accessibilityState
+      ).toEqual({ selected: true });
+      expect(
+        findByTestId(tree, "portion-quantity-input")?.accessibilityLabel
+      ).toBe("Portion eggs input");
+
+      (
+        findByTestId(tree, "food-preset-chip-preset_brown_rice")!
+          .onPress as () => void
+      )();
+      tree = renderWithHarness(MicroCheckInScreen, props);
+      expect(
+        findByTestId(tree, "portion-quantity-input")?.accessibilityLabel
+      ).toBe("Portion cups input");
+
+      (
+        findByTestId(tree, "food-preset-chip-preset_milk_ml")!
+          .onPress as () => void
+      )();
+      tree = renderWithHarness(MicroCheckInScreen, props);
+      expect(
+        findByTestId(tree, "portion-quantity-input")?.accessibilityLabel
+      ).toBe("Portion ml input");
     });
   });
 });

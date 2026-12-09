@@ -1165,7 +1165,7 @@ describe("R1 (#6) ErrorNoticeModal, Gas Pre-Check UI & Async finally Guards", ()
       };
 
       tree = renderWithHarness(MicroCheckInScreen, taskProps);
-      const gramsInput = findByLabel(tree, "Portion grams input");
+      const gramsInput = findByLabel(tree, "Portion g input");
       expect(gramsInput).not.toBeNull();
       (gramsInput!.onChangeText as (value: string) => void)("0");
       tree = renderWithHarness(MicroCheckInScreen, taskProps);
@@ -1178,7 +1178,7 @@ describe("R1 (#6) ErrorNoticeModal, Gas Pre-Check UI & Async finally Guards", ()
       expect(onUpdateDailyPlan).not.toHaveBeenCalled();
 
       // Restore valid grams and double-tap synchronously on the same render tree
-      (findByLabel(tree, "Portion grams input")!.onChangeText as (value: string) => void)(
+      (findByLabel(tree, "Portion g input")!.onChangeText as (value: string) => void)(
         "150"
       );
       tree = renderWithHarness(MicroCheckInScreen, taskProps);

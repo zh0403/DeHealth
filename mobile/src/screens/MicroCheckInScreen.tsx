@@ -1389,6 +1389,14 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
   const [portionQuantityInput, setPortionQuantityInput] = useState<string>(
     String(DUAL_TRACK_FOOD_PRESETS[0]!.unitSpec.defaultQuantity)
   );
+  const [portionInputError, setPortionInputError] = useState<string | null>(
+    null
+  );
+  const [preQuickWorkoutSnapshot, setPreQuickWorkoutSnapshot] = useState<{
+    readonly dateKey: string;
+    readonly dayNumber: number;
+    readonly completedIds: readonly string[];
+  } | null>(null);
   const [loggedMeals, setLoggedMeals] = useState<readonly LoggedMealRecord[]>(
     () =>
       sameDayInitialBuffer
@@ -1472,6 +1480,10 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
     () => loggedMeals.filter((item) => !isQuickMealEntryId(item.id)),
     [loggedMeals]
   );
+
+  const totalNutritionLogs = quickMealItems.length + detailedFoodItems.length;
+  const isLiveConfirmedClaim =
+    lastClaimMode === "live" && Boolean(lastTxHash);
 
   const workoutStats = useMemo(
     () => getWorkoutCompletionStats(localPlan.exercises),
@@ -1568,11 +1580,12 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
       return;
     }
     if (parsedQuantity <= 0 || equivalentGrams <= 0) {
-      setStatusStep(
-        `Please enter a valid portion amount in ${selectedPreset.unitSpec.pluralLabel} (> 0).`
-      );
+      const validationMessage = `Please enter a valid portion amount in ${selectedPreset.unitSpec.pluralLabel} (> 0).`;
+      setPortionInputError(validationMessage);
+      setStatusStep(validationMessage);
       return;
     }
+    setPortionInputError(null);
 
     isUpdatingTaskRef.current = true;
     setIsUpdatingTask(true);
@@ -1707,6 +1720,15 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
     setIsUpdatingTask(true);
     try {
       const incomplete = localPlan.exercises.filter((ex) => !ex.completed);
+      if (incomplete.length > 0) {
+        setPreQuickWorkoutSnapshot({
+          dateKey: effectiveDateKey,
+          dayNumber: localPlan.dayNumber,
+          completedIds: localPlan.exercises
+            .filter((ex) => ex.completed)
+            .map((ex) => ex.id)
+        });
+      }
       const nextExercises: WorkoutExerciseItem[] = localPlan.exercises.map(
         (ex) => ({
           ...ex,
@@ -1753,6 +1775,80 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
       const message =
         err instanceof Error ? err.message : "Failed to complete quick workout";
       setStatusStep(`Quick workout update failed: ${message}`);
+      onErrorRef.current?.(err);
+    } finally {
+      isUpdatingTaskRef.current = false;
+      setIsUpdatingTask(false);
+    }
+  };
+
+  const handleUndoQuickWorkout = async (): Promise<void> => {
+    if (isUpdatingTaskRef.current || isUpdatingTask || isProofLocked) {
+      return;
+    }
+    isUpdatingTaskRef.current = true;
+    setIsUpdatingTask(true);
+    try {
+      const matchingSnapshot =
+        preQuickWorkoutSnapshot &&
+        preQuickWorkoutSnapshot.dateKey === effectiveDateKey &&
+        preQuickWorkoutSnapshot.dayNumber === localPlan.dayNumber
+          ? preQuickWorkoutSnapshot
+          : null;
+      const restoreCompletedIds = new Set<string>(
+        matchingSnapshot ? matchingSnapshot.completedIds : []
+      );
+      const changedExercises = localPlan.exercises.filter(
+        (ex) => ex.completed !== restoreCompletedIds.has(ex.id)
+      );
+      const nextExercises: WorkoutExerciseItem[] = localPlan.exercises.map(
+        (ex) => ({
+          ...ex,
+          completed: restoreCompletedIds.has(ex.id)
+        })
+      );
+      const allExercisesDone =
+        nextExercises.length > 0 && nextExercises.every((ex) => ex.completed);
+      const nextPlan: DailyPlan = {
+        ...localPlan,
+        exercises: nextExercises,
+        completed: allExercisesDone && localPlan.loggedCaloriesKcal > 0
+      };
+      applyPlanUpdate(nextPlan);
+      setPreQuickWorkoutSnapshot(null);
+      const nextStats = getWorkoutCompletionStats(nextExercises);
+      setStatusStep(
+        `Reverted express workout (${nextStats.completedCount}/${nextStats.totalCount} exercises).`
+      );
+
+      const nowMs = Date.now();
+      try {
+        for (const ex of changedExercises) {
+          const nextCompleted = restoreCompletedIds.has(ex.id);
+          await recordEphemeralExerciseTick({
+            dateKey: effectiveDateKey,
+            cycleId: resolvedCycleId,
+            dayNumber: localPlan.dayNumber,
+            tick: {
+              exerciseId: ex.id,
+              name: ex.name,
+              completed: nextCompleted,
+              updatedAtMs: nowMs
+            }
+          });
+          await saveDailyTaskCompletion(
+            localPlan.dayNumber,
+            `exercise_${ex.id}`,
+            nextCompleted
+          );
+        }
+      } catch {
+        // Non-fatal in preview environments
+      }
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : "Failed to undo quick workout";
+      setStatusStep(`Quick workout undo failed: ${message}`);
       onErrorRef.current?.(err);
     } finally {
       isUpdatingTaskRef.current = false;
@@ -2028,6 +2124,7 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
       }
       setLoggedMeals([]);
       setEphemeralStepLogsCount(0);
+      setPreQuickWorkoutSnapshot(null);
 
       const signedKey = makeDailyProofSignedKey(effectiveCycleId, dayIndex);
       setLocalProofSignedKeys((prev) => ({
@@ -2085,7 +2182,7 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
   };
 
   const handleSimulateL2Mint = (): void => {
-    if (!lastSignedPayload) return;
+    if (!lastSignedPayload || isLiveConfirmedClaim) return;
     const hashSuffix = lastSignedPayload.proof.telemetryHash.slice(2, 58);
     setL2MintSimulation({
       txHash: `0x99a4b7c2${hashSuffix}`,
@@ -2225,10 +2322,10 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
           </View>
           <View style={styles.summaryMetricCell}>
             <Text style={styles.summaryMetricValue}>
-              {quickMealItems.length + detailedFoodItems.length}
+              {totalNutritionLogs}
             </Text>
             <Text style={styles.summaryMetricLabel}>
-              {quickMealItems.length === 1 ? "1 meal" : `${quickMealItems.length} meals`}
+              {totalNutritionLogs === 1 ? "log" : "logs"}
             </Text>
           </View>
           <View style={styles.summaryMetricCell}>
@@ -2322,17 +2419,22 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
           </View>
 
           <View style={styles.celebrationActionsRow}>
-            <Pressable
-              style={styles.l2MintButton}
-              onPress={handleSimulateL2Mint}
-            >
-              <Text style={styles.l2MintButtonText}>
-                Trigger L2 Reward Mint
-              </Text>
-            </Pressable>
+            {!isLiveConfirmedClaim ? (
+              <Pressable
+                style={styles.l2MintButton}
+                onPress={handleSimulateL2Mint}
+              >
+                <Text style={styles.l2MintButtonText}>
+                  Trigger L2 Reward Mint
+                </Text>
+              </Pressable>
+            ) : null}
 
             <Pressable
-              style={styles.inspectProofButton}
+              style={[
+                styles.inspectProofButton,
+                isLiveConfirmedClaim ? styles.inspectProofButtonFull : null
+              ]}
               onPress={() => {
                 setIsPayloadModalOpen(true);
               }}
@@ -2494,56 +2596,80 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
 
       {checkInMode === "quick" ? (
         <View testID="quick-checkin-panel">
-            <Pressable
-              testID="quick-workout-done-btn"
-              accessibilityRole="button"
-              accessibilityLabel="Express Workout Done"
-              accessibilityState={{ disabled: isUpdatingTask }}
-              disabled={isUpdatingTask}
-              style={[
-                styles.quickActionCard,
-                workoutStats.allCompleted ? styles.quickActionCardCompleted : null,
-                isUpdatingTask ? styles.buttonDisabled : null
-              ]}
-              onPress={() => {
-                void handleQuickWorkoutDone();
-              }}
-            >
-              <View
+            <View style={styles.quickNutritionGroup}>
+              <Pressable
+                testID="quick-workout-done-btn"
+                accessibilityRole="button"
+                accessibilityLabel="Express Workout Done"
+                accessibilityState={{ disabled: isUpdatingTask }}
+                disabled={isUpdatingTask}
                 style={[
-                  styles.quickIconBadge,
-                  workoutStats.allCompleted ? styles.quickIconBadgeDone : null
+                  styles.quickActionCard,
+                  workoutStats.allCompleted && !isProofLocked
+                    ? styles.quickActionCardCompact
+                    : null,
+                  workoutStats.allCompleted ? styles.quickActionCardCompleted : null,
+                  isUpdatingTask ? styles.buttonDisabled : null
                 ]}
+                onPress={() => {
+                  void handleQuickWorkoutDone();
+                }}
               >
-                <AppIcon
-                  name={workoutStats.allCompleted ? "check" : "activity"}
-                  size={18}
-                  color={
-                    workoutStats.allCompleted
-                      ? theme.colors.success
-                      : theme.colors.accent
-                  }
-                />
-              </View>
-              <View style={styles.quickActionTextCol}>
-                <Text style={styles.trackTag}>1-TAP WORKOUT</Text>
-                <Text style={styles.quickCardTitle}>Express Workout Done</Text>
-                <Text style={styles.quickCardSub}>
-                  {workoutStats.completedCount}/{workoutStats.totalCount} done
-                  {localPlan.isFatigueScaled
-                    ? ` • -${fatigueReductionPct}% Fatigue Scaled`
-                    : ""}
+                <View
+                  style={[
+                    styles.quickIconBadge,
+                    workoutStats.allCompleted ? styles.quickIconBadgeDone : null
+                  ]}
+                >
+                  <AppIcon
+                    name={workoutStats.allCompleted ? "check" : "activity"}
+                    size={18}
+                    color={
+                      workoutStats.allCompleted
+                        ? theme.colors.success
+                        : theme.colors.accent
+                    }
+                  />
+                </View>
+                <View style={styles.quickActionTextCol}>
+                  <Text style={styles.trackTag}>1-TAP WORKOUT</Text>
+                  <Text style={styles.quickCardTitle}>Express Workout Done</Text>
+                  <Text style={styles.quickCardSub}>
+                    {workoutStats.completedCount}/{workoutStats.totalCount} done
+                    {localPlan.isFatigueScaled
+                      ? ` • -${fatigueReductionPct}% Fatigue Scaled`
+                      : ""}
+                  </Text>
+                </View>
+                <Text
+                  style={[
+                    styles.quickActionCta,
+                    workoutStats.allCompleted ? styles.quickActionCtaDone : null
+                  ]}
+                >
+                  {workoutStats.allCompleted ? "Done ✓" : "Mark Done →"}
                 </Text>
-              </View>
-              <Text
-                style={[
-                  styles.quickActionCta,
-                  workoutStats.allCompleted ? styles.quickActionCtaDone : null
-                ]}
-              >
-                {workoutStats.allCompleted ? "Done ✓" : "Mark Done →"}
-              </Text>
-            </Pressable>
+              </Pressable>
+
+              {workoutStats.allCompleted && !isProofLocked ? (
+                <Pressable
+                  testID="quick-workout-undo-btn"
+                  accessibilityRole="button"
+                  accessibilityLabel="Undo Express Workout"
+                  accessibilityState={{ disabled: isUpdatingTask }}
+                  disabled={isUpdatingTask}
+                  style={[
+                    styles.quickUndoBtn,
+                    isUpdatingTask ? styles.buttonDisabled : null
+                  ]}
+                  onPress={() => {
+                    void handleUndoQuickWorkout();
+                  }}
+                >
+                  <Text style={styles.quickUndoBtnText}>Undo Workout</Text>
+                </Pressable>
+              ) : null}
+            </View>
 
             <View style={styles.quickNutritionGroup}>
               <Pressable
@@ -2721,6 +2847,8 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
                   <Pressable
                     key={preset.id}
                     testID={`food-preset-chip-${preset.id}`}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: isSelected }}
                     style={[
                       styles.presetChip,
                       isSelected ? styles.presetChipActive : null
@@ -2730,6 +2858,7 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
                       setPortionQuantityInput(
                         String(preset.unitSpec.defaultQuantity)
                       );
+                      setPortionInputError(null);
                     }}
                   >
                     <Text
@@ -2757,12 +2886,15 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
                     <Pressable
                       key={qty}
                       testID={`portion-quick-btn-${qty}`}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: isSelected }}
                       style={[
                         styles.gramQuickBtn,
                         isSelected ? styles.gramQuickBtnActive : null
                       ]}
                       onPress={() => {
                         setPortionQuantityInput(String(qty));
+                        setPortionInputError(null);
                       }}
                     >
                       <Text
@@ -2782,13 +2914,28 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
                 testID="portion-quantity-input"
                 style={styles.gramInput}
                 value={portionQuantityInput}
-                onChangeText={setPortionQuantityInput}
+                onChangeText={(text) => {
+                  setPortionQuantityInput(text);
+                  if (portionInputError) {
+                    setPortionInputError(null);
+                  }
+                }}
                 keyboardType="numeric"
                 placeholder={selectedPreset.unitSpec.pluralLabel}
                 placeholderTextColor={theme.colors.textMuted}
-                accessibilityLabel="Portion grams input"
+                accessibilityLabel={`Portion ${selectedPreset.unitSpec.pluralLabel} input`}
               />
             </View>
+
+            {portionInputError ? (
+              <Text
+                testID="portion-input-error"
+                accessibilityLiveRegion="polite"
+                style={styles.portionErrorText}
+              >
+                {portionInputError}
+              </Text>
+            ) : null}
 
             {/* Live Portion Math Preview & Log Action */}
             <View style={styles.portionPreviewRow}>
@@ -2882,9 +3029,12 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
               return (
                 <Pressable
                   key={exercise.id}
-                  accessibilityRole="button"
+                  accessibilityRole="checkbox"
                   accessibilityLabel={`Toggle Exercise ${exercise.name}`}
-                  accessibilityState={{ disabled: isUpdatingTask }}
+                  accessibilityState={{
+                    checked: exercise.completed,
+                    disabled: isUpdatingTask
+                  }}
                   disabled={isUpdatingTask}
                   style={[
                     styles.exerciseRow,
@@ -3147,7 +3297,12 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
             testID="checkin-external-wallet-controls"
             style={styles.externalWalletCard}
           >
-            <Text style={styles.externalWalletStepText}>{statusStep}</Text>
+            <Text
+              accessibilityLiveRegion="polite"
+              style={styles.externalWalletStepText}
+            >
+              {statusStep}
+            </Text>
             <View style={styles.externalWalletControlsRow}>
               {onOpenExternalWalletApp ? (
                 <Pressable
@@ -3174,7 +3329,13 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
             </View>
           </View>
         ) : (
-          <Text style={styles.statusText}>{statusStep}</Text>
+          <Text
+            testID="checkin-status-step"
+            accessibilityLiveRegion="polite"
+            style={styles.statusText}
+          >
+            {statusStep}
+          </Text>
         )}
       </View>
 
@@ -3248,8 +3409,24 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
           setIsPayloadModalOpen(false);
         }}
       >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
+        <Pressable
+          testID="proof-modal-backdrop"
+          accessible={false}
+          style={styles.modalBackdrop}
+          onPress={() => {
+            setIsPayloadModalOpen(false);
+          }}
+        >
+          <Pressable
+            testID="proof-modal-card"
+            accessible={false}
+            style={styles.modalCard}
+            onPress={(event) => {
+              if (event && typeof event.stopPropagation === "function") {
+                event.stopPropagation();
+              }
+            }}
+          >
             <Text style={styles.modalTitle}>Signed EIP-712 WorkoutProof</Text>
             {lastSignedPayload ? (
               <View style={styles.modalCodeBox}>
@@ -3281,8 +3458,8 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
             >
               <Text style={styles.modalCloseBtnText}>Close Inspector</Text>
             </Pressable>
-          </View>
-        </View>
+          </Pressable>
+        </Pressable>
       </Modal>
     </ScrollView>
   );
@@ -3549,6 +3726,9 @@ function createStyles(theme: ThemeTokens) {
       borderColor: colors.borderStrong,
       backgroundColor: colors.surface,
       alignItems: "center"
+    },
+    inspectProofButtonFull: {
+      flex: 1
     },
     inspectProofButtonText: {
       fontSize: 12,
@@ -4201,6 +4381,13 @@ function createStyles(theme: ThemeTokens) {
       fontWeight: "600",
       color: colors.danger,
       marginTop: 6
+    },
+    portionErrorText: {
+      fontSize: 12,
+      fontWeight: "600",
+      color: colors.danger,
+      marginTop: -6,
+      marginBottom: 10
     },
     quickActionCard: {
       flexDirection: "row",
