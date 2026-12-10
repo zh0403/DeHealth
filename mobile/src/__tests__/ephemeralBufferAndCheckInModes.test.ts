@@ -2028,5 +2028,62 @@ describe("Ephemeral Daily Buffer & Dual-Mode Check-In Suite", () => {
         findByTestId(lockedTree, "detailed-workout-mark-all-btn")
       ).toBeNull();
     });
+
+    it("DET-01: renders full logged food nutrient breakdown (kcal, P, C, F) without single-line truncation", async () => {
+      const detailedProps: MicroCheckInScreenProps = {
+        userAddress: wallet.address as Address,
+        verifyingContract: TEST_GATE_ADDRESS,
+        currentStreak: 2,
+        currentNonce: 0n,
+        signer: wallet,
+        dailyPlan: emptyDay,
+        cycleId,
+        vaultSecretHex: TEST_SECRET,
+        currentDateKey: "2026-11-21",
+        initialCheckInMode: "detailed",
+        initialStepCount: 0,
+        initialStepSource: "manual-fallback",
+        initialPedometerAvailable: false,
+        onDispatchSignedClaim: vi.fn().mockResolvedValue(undefined)
+      };
+
+      let tree = renderWithHarness(MicroCheckInScreen, detailedProps);
+      await flushMicrotasks(10);
+
+      // Select Low-Fat Milk (250ml -> 125 kcal, 8.5g P, 12.5g C, 4.5g F) and log it
+      const milkChip = findByTestId(tree, "food-preset-chip-preset_milk_ml");
+      expect(milkChip).not.toBeNull();
+      (milkChip!.onPress as () => void)();
+      tree = renderWithHarness(MicroCheckInScreen, detailedProps);
+
+      (findByLabel(tree, "Log Food Portion")!.onPress as () => void)();
+      await flushMicrotasks(12);
+      tree = renderWithHarness(MicroCheckInScreen, detailedProps);
+
+      const buffer = await getDailyEphemeralLogBuffer();
+      expect(buffer?.foodLogs).toHaveLength(1);
+      const milkEntry = buffer!.foodLogs[0]!;
+
+      const macrosNode = findByTestId(tree, `logged-food-macros-${milkEntry.id}`);
+      expect(macrosNode).not.toBeNull();
+
+      // Confirm no single-line truncation or ellipsis clipping
+      const numberOfLines = macrosNode?.numberOfLines as number | undefined;
+      expect(numberOfLines === undefined || numberOfLines > 1).toBe(true);
+      expect(macrosNode?.ellipsizeMode).toBeUndefined();
+
+      // Confirm full kcal, P, C, F breakdown is rendered
+      const macrosText = extractText(macrosNode?.children as React.ReactNode);
+      expect(macrosText).toContain("kcal");
+      expect(macrosText).toContain("g P");
+      expect(macrosText).toContain("g C");
+      expect(macrosText).toContain("g F");
+      expect(macrosText).toBe("+125 kcal • 8.5g P • 12.5g C • 4.5g F");
+
+      // Confirm Remove button preserves testID and touch target hitSlop
+      const removeBtn = findByTestId(tree, `remove-food-item-${milkEntry.id}`);
+      expect(removeBtn).not.toBeNull();
+      expect(removeBtn?.hitSlop).toBe(8);
+    });
   });
 });

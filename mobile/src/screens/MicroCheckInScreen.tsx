@@ -3013,9 +3013,13 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
                       <Text style={styles.loggedMealName}>
                         {meal.name} ({meal.quantityDisplay ?? `${meal.grams}g`})
                       </Text>
-                      <Text style={styles.loggedMealMacros}>
+                      <Text
+                        testID={`logged-food-macros-${meal.id}`}
+                        style={styles.loggedMealMacros}
+                      >
                         +{Math.round(meal.caloriesKcal)} kcal •{" "}
-                        {meal.proteinGrams}g P
+                        {meal.proteinGrams}g P • {meal.carbsGrams}g C •{" "}
+                        {meal.fatGrams}g F
                       </Text>
                     </View>
                     <Pressable
@@ -4094,18 +4098,21 @@ function createStyles(theme: ThemeTokens) {
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "space-between",
-      gap: 8,
+      gap: 10,
       paddingVertical: 8,
       borderBottomWidth: 1,
       borderBottomColor: colors.surfaceMuted
     },
     loggedMealTextCol: {
-      flex: 1
+      flex: 1,
+      minWidth: 0,
+      flexShrink: 1
     },
     loggedMealName: {
       ...typography.bodySmall,
       ...typography.weightSemiBold,
-      color: colors.textPrimary
+      color: colors.textPrimary,
+      flexShrink: 1
     },
     loggedMealMacros: {
       ...typography.caption,
@@ -4113,12 +4120,14 @@ function createStyles(theme: ThemeTokens) {
       ...typography.tabularNums,
       fontSize: 11,
       color: colors.success,
-      marginTop: 1
+      marginTop: 2,
+      flexShrink: 1
     },
     removeFoodBtn: {
       ...buttons.tertiaryDanger.container,
       minHeight: 32,
-      paddingVertical: 6
+      paddingVertical: 6,
+      flexShrink: 0
     },
     removeFoodBtnText: {
       ...buttons.tertiaryDanger.label
