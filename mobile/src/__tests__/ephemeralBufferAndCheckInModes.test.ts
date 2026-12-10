@@ -174,6 +174,7 @@ import {
   DUAL_TRACK_FOOD_PRESETS,
   formatFoodQuantityLabel,
   getFoodPresetUnitSpec,
+  HABIT_CARDS,
   MicroCheckInScreen,
   MicroCheckInScreenProps,
   sanitizeStepInput,
@@ -1876,6 +1877,156 @@ describe("Ephemeral Daily Buffer & Dual-Mode Check-In Suite", () => {
       expect(
         findByTestId(tree, "portion-quantity-input")?.accessibilityLabel
       ).toBe("Portion ml input");
+    });
+
+    it("Pass 2 (F1, F2, F10): previews quick meal kcal, renders grouped Express Micro-Habits helper without hex fields, and preserves all 4 Zero-Egress disclosures", async () => {
+      // HABIT_CARDS has no hardcoded accentColor hex strings
+      expect(HABIT_CARDS).toHaveLength(3);
+      for (const card of HABIT_CARDS) {
+        expect("accentColor" in card).toBe(false);
+      }
+
+      const props: MicroCheckInScreenProps = {
+        userAddress: wallet.address as Address,
+        verifyingContract: TEST_GATE_ADDRESS,
+        currentStreak: 1,
+        currentNonce: 0n,
+        signer: wallet,
+        dailyPlan: emptyDay,
+        cycleId,
+        vaultSecretHex: TEST_SECRET,
+        currentDateKey: "2026-11-21",
+        initialStepCount: 0,
+        initialStepSource: "manual-fallback",
+        initialPedometerAvailable: false,
+        onDispatchSignedClaim: vi.fn().mockResolvedValue(undefined)
+      };
+
+      let tree = renderWithHarness(MicroCheckInScreen, props);
+      await flushMicrotasks(10);
+
+      // Quick Meal Log previews ~25% target calorie increment (min 330 kcal)
+      const expectedPreviewKcal = Math.max(
+        330,
+        Math.round(emptyDay.targetCaloriesKcal * 0.25)
+      );
+      expect(hasText(tree, `~${expectedPreviewKcal} kcal/tap`)).toBe(true);
+
+      // Express Workout shows tabular progress ring count before completion
+      const workoutBtn = findByTestId(tree, "quick-workout-done-btn");
+      expect(workoutBtn).not.toBeNull();
+      expect(
+        extractText(workoutBtn!.children as React.ReactNode)
+      ).toContain(`0/${emptyDay.exercises.length}`);
+
+      // Grouped Express Micro-Habits includes helper subtitle & all 3 habits
+      expect(
+        hasText(
+          tree,
+          "1-Tap Sign signs and locks today's daily proof directly."
+        )
+      ).toBe(true);
+      expect(hasText(tree, "Cardio / Brisk Walk (10 mins)")).toBe(true);
+      expect(hasText(tree, "Clean / Mindful Meal")).toBe(true);
+      expect(hasText(tree, "Mobility & Recovery (10-min)")).toBe(true);
+
+      // All 4 Zero-Egress disclosures & Step status accessibilityLabel preserved
+      expect(hasText(tree, "On-Device Biometrics")).toBe(true);
+      expect(
+        hasText(
+          tree,
+          "Encrypted local buffer • Auto-purges after proof signing • 11:59 PM daily settlement reminder."
+        )
+      ).toBe(true);
+      expect(
+        hasText(
+          tree,
+          "Raw step counts stay strictly on-device and never leave to Supabase or L2."
+        )
+      ).toBe(true);
+      expect(
+        hasText(
+          tree,
+          "Manual entry tracked for personal progress (hardware pedometer required for step-only proof unlock)"
+        )
+      ).toBe(true);
+      expect(
+        hasText(tree, "Optional • Publishes pseudonym, streak & proof hash only")
+      ).toBe(true);
+      expect(findByLabel(tree, "Daily Step Counter Status")).not.toBeNull();
+
+      // Core testIDs preserved
+      expect(findByTestId(tree, "ephemeral-buffer-notice")).not.toBeNull();
+      expect(findByTestId(tree, "checkin-mode-quick")).not.toBeNull();
+      expect(findByTestId(tree, "checkin-mode-detailed")).not.toBeNull();
+      expect(findByTestId(tree, "quick-checkin-panel")).not.toBeNull();
+      expect(findByTestId(tree, "quick-nutrition-done-btn")).not.toBeNull();
+      expect(findByTestId(tree, "quick-step-goal-card")).not.toBeNull();
+      expect(findByTestId(tree, "checkin-share-feed-toggle")).not.toBeNull();
+      expect(findByTestId(tree, "checkin-sign-proof-btn")).not.toBeNull();
+      expect(findByTestId(tree, "checkin-status-step")).not.toBeNull();
+
+      // Quick Meal tap increments tabular meal tally and reveals undo button
+      (findByTestId(tree, "quick-nutrition-done-btn")!.onPress as () => void)();
+      await flushMicrotasks(12);
+      tree = renderWithHarness(MicroCheckInScreen, props);
+      expect(hasText(tree, "1 meal logged")).toBe(true);
+      expect(findByTestId(tree, "quick-nutrition-undo-btn")).not.toBeNull();
+    });
+
+    it("Pass 2 (F11): Detailed Workout Mark All shortcut completes all exercises, unlocks proof, and hides when complete or proof-locked", async () => {
+      const onUpdateDailyPlan = vi.fn();
+      const props: MicroCheckInScreenProps = {
+        userAddress: wallet.address as Address,
+        verifyingContract: TEST_GATE_ADDRESS,
+        currentStreak: 2,
+        currentNonce: 0n,
+        signer: wallet,
+        dailyPlan: emptyDay,
+        cycleId,
+        vaultSecretHex: TEST_SECRET,
+        currentDateKey: "2026-11-21",
+        initialCheckInMode: "detailed",
+        initialStepCount: 0,
+        initialStepSource: "manual-fallback",
+        initialPedometerAvailable: false,
+        onUpdateDailyPlan,
+        onDispatchSignedClaim: vi.fn().mockResolvedValue(undefined)
+      };
+
+      let tree = renderWithHarness(MicroCheckInScreen, props);
+      await flushMicrotasks(10);
+
+      // Mark All button visible while exercises are incomplete & proof unlocked
+      const markAllBtn = findByTestId(tree, "detailed-workout-mark-all-btn");
+      expect(markAllBtn).not.toBeNull();
+      expect(markAllBtn?.accessibilityRole).toBe("button");
+      expect(findByTestId(tree, "checkin-sign-proof-btn")?.disabled).toBe(true);
+
+      // Tap Mark All -> completes all exercises, writes encrypted ticks, unlocks proof, hides button
+      (markAllBtn!.onPress as () => void)();
+      await flushMicrotasks(15);
+      tree = renderWithHarness(MicroCheckInScreen, props);
+
+      expect(findByTestId(tree, "detailed-workout-mark-all-btn")).toBeNull();
+      expect(findByTestId(tree, "checkin-sign-proof-btn")?.disabled).toBe(false);
+      expect(onUpdateDailyPlan).toHaveBeenCalledTimes(1);
+      const updatedPlan = onUpdateDailyPlan.mock.calls[0]?.[0] as DailyPlan;
+      expect(updatedPlan.exercises.every((ex) => ex.completed)).toBe(true);
+
+      const buffered = await getDailyEphemeralLogBuffer();
+      expect(buffered?.exerciseTicks).toHaveLength(emptyDay.exercises.length);
+      expect(buffered?.exerciseTicks.every((t) => t.completed)).toBe(true);
+
+      // When proof is already locked, Mark All remains hidden even with incomplete exercises
+      resetHarness();
+      const lockedTree = renderWithHarness(MicroCheckInScreen, {
+        ...props,
+        isProofSigned: true
+      });
+      expect(
+        findByTestId(lockedTree, "detailed-workout-mark-all-btn")
+      ).toBeNull();
     });
   });
 });

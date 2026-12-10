@@ -74,6 +74,7 @@ import {
 } from "../storage/governanceStorage";
 import { getVaultSecret } from "../storage/vaultKeyProvider";
 import { AppIcon } from "../components/AppIcon";
+import { BrandMark } from "../components/BrandMark";
 import {
   computeSpotlightScrollOffset,
   SpotlightPrepareOptions,
@@ -87,8 +88,6 @@ export interface HabitCardDefinition {
   readonly title: string;
   readonly category: string;
   readonly durationText: string;
-  readonly icon: string;
-  readonly accentColor: string;
   readonly telemetry: {
     readonly stepCount: number;
     readonly activeMinutes: number;
@@ -103,8 +102,6 @@ export const HABIT_CARDS: readonly HabitCardDefinition[] = [
     title: "Cardio / Brisk Walk (10 mins)",
     category: "Endurance & Cardio",
     durationText: "10 mins • 1,250 steps • 124 avg bpm",
-    icon: "🏃",
-    accentColor: "#10B981",
     telemetry: {
       stepCount: 1250,
       activeMinutes: 10,
@@ -117,8 +114,6 @@ export const HABIT_CARDS: readonly HabitCardDefinition[] = [
     title: "Clean / Mindful Meal",
     category: "Metabolic Nutrition",
     durationText: "1-Tap meal record • 15 mindful mins • 72 avg bpm",
-    icon: "🥗",
-    accentColor: "#38BDF8",
     telemetry: {
       stepCount: 0,
       activeMinutes: 15,
@@ -131,8 +126,6 @@ export const HABIT_CARDS: readonly HabitCardDefinition[] = [
     title: "Mobility & Recovery (10-min)",
     category: "Flexibility & Restoration",
     durationText: "10 mins • 180 steps • 78 avg bpm",
-    icon: "🧘",
-    accentColor: "#F59E0B",
     telemetry: {
       stepCount: 180,
       activeMinutes: 10,
@@ -1502,6 +1495,10 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
   }, [todaySteps, dailyStepGoal]);
 
   const fatigueReductionPct = Math.round((1 - fatigueScalingMultiplier) * 100);
+  const quickMealPreviewKcal = Math.max(
+    330,
+    Math.round(localPlan.targetCaloriesKcal * 0.25)
+  );
 
   const calorieProgressPct = useMemo<number>(() => {
     if (localPlan.targetCaloriesKcal <= 0) return 0;
@@ -1868,8 +1865,7 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
       const quickGrams = Math.max(
         150,
         Math.round(
-          (Math.max(330, Math.round(localPlan.targetCaloriesKcal * 0.25)) /
-            Math.max(1, basePreset.caloriesKcal)) *
+          (quickMealPreviewKcal / Math.max(1, basePreset.caloriesKcal)) *
             basePreset.servingSizeGrams
         )
       );
@@ -2149,8 +2145,6 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
           title: `Day ${localPlan.dayNumber} Adaptive Plan Complete`,
           category: "Dual-Track Nutrition & Training",
           durationText: `${localPlan.loggedCaloriesKcal} kcal logged • ${workoutStats.completedCount}/${workoutStats.totalCount} exercises`,
-          icon: "⚡",
-          accentColor: "#10B981",
           telemetry: {
             stepCount: telemetry.stepCount,
             activeMinutes: telemetry.activeMinutes,
@@ -2214,33 +2208,43 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
     }
   };
 
-  const renderStepStatusBadge = (): React.ReactNode => (
-    <View
-      accessibilityLabel="Daily Step Counter Status"
-      accessibilityState={{ busy: isSyncingSteps }}
-      style={
-        pedometerAvailable && stepSource === "hardware"
-          ? styles.workoutProgressBadge
-          : styles.manualStepBadge
-      }
-    >
-      <Text
-        style={
-          pedometerAvailable && stepSource === "hardware"
-            ? styles.workoutProgressBadgeText
-            : styles.manualStepBadgeText
-        }
+  const renderStepStatusBadge = (): React.ReactNode => {
+    const isHardwareActive = pedometerAvailable && stepSource === "hardware";
+    return (
+      <View
+        accessibilityLabel="Daily Step Counter Status"
+        accessibilityState={{ busy: isSyncingSteps }}
+        style={styles.stepStatusInline}
       >
-        {isSyncingSteps
-          ? "Syncing steps..."
-          : pedometerAvailable && stepSource === "hardware"
-            ? isLiveHardwareWatcher
-              ? "Live Hardware Pedometer"
-              : "Hardware Pedometer"
-            : "Manual Step Fallback"}
-      </Text>
-    </View>
-  );
+        <View
+          style={[
+            styles.stepStatusDot,
+            isSyncingSteps
+              ? styles.stepStatusDotSyncing
+              : isHardwareActive
+                ? styles.stepStatusDotHardware
+                : styles.stepStatusDotManual
+          ]}
+        />
+        <Text
+          style={[
+            styles.stepStatusInlineText,
+            isHardwareActive
+              ? styles.stepStatusTextHardware
+              : styles.stepStatusTextManual
+          ]}
+        >
+          {isSyncingSteps
+            ? "Syncing steps..."
+            : isHardwareActive
+              ? isLiveHardwareWatcher
+                ? "Live Hardware Pedometer"
+                : "Hardware Pedometer"
+              : "Manual Step Fallback"}
+        </Text>
+      </View>
+    );
+  };
 
   const renderStepEligibilityNotice = (): React.ReactNode => {
     if (todaySteps >= dailyStepGoal) {
@@ -2286,9 +2290,7 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
       {/* Editorial Hero Header */}
       <View style={styles.heroHeader}>
         <View style={styles.heroBadgeRow}>
-          <View style={styles.dayBadgePill}>
-            <Text style={styles.dayBadge}>DAY {localPlan.dayNumber} OF 14</Text>
-          </View>
+          <Text style={styles.dayBadge}>DAY {localPlan.dayNumber} OF 14</Text>
           {localPlan.isFatigueScaled ? (
             <View style={styles.fatiguePillWrap}>
               <AppIcon name="shield" size={12} color={theme.colors.warning} />
@@ -2297,9 +2299,11 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
               </Text>
             </View>
           ) : (
-            <View style={styles.sovereigntyPillWrap}>
+            <View style={styles.sovereigntyInline}>
               <AppIcon name="lock" size={12} color={theme.colors.success} />
-              <Text style={styles.sovereigntyPill}>On-Device Biometrics</Text>
+              <Text style={styles.sovereigntyInlineText}>
+                On-Device Biometrics
+              </Text>
             </View>
           )}
         </View>
@@ -2320,7 +2324,7 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
               / {localPlan.targetCaloriesKcal} kcal
             </Text>
           </View>
-          <View style={styles.summaryMetricCell}>
+          <View style={[styles.summaryMetricCell, styles.summaryMetricCellDivided]}>
             <Text style={styles.summaryMetricValue}>
               {totalNutritionLogs}
             </Text>
@@ -2328,13 +2332,13 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
               {totalNutritionLogs === 1 ? "log" : "logs"}
             </Text>
           </View>
-          <View style={styles.summaryMetricCell}>
+          <View style={[styles.summaryMetricCell, styles.summaryMetricCellDivided]}>
             <Text style={styles.summaryMetricValue}>
               {workoutStats.completedCount}/{workoutStats.totalCount}
             </Text>
             <Text style={styles.summaryMetricLabel}>exercises</Text>
           </View>
-          <View style={styles.summaryMetricCell}>
+          <View style={[styles.summaryMetricCell, styles.summaryMetricCellDivided]}>
             <Text style={styles.summaryMetricValue}>
               {todaySteps.toLocaleString()}
             </Text>
@@ -2371,21 +2375,23 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
           </View>
         </View>
 
-        <Text style={styles.ephemeralNoticeCounts}>
-          {quickMealItems.length}{" "}
-          {quickMealItems.length === 1 ? "meal" : "meals"} •{" "}
-          {detailedFoodItems.length}{" "}
-          {detailedFoodItems.length === 1 ? "food item" : "food items"} •{" "}
-          {workoutStats.completedCount}/{workoutStats.totalCount} exercises •{" "}
-          {todaySteps.toLocaleString()} steps
-          {ephemeralStepLogsCount > 0
-            ? ` (${ephemeralStepLogsCount} step updates)`
-            : ""}
-        </Text>
-        <Text style={styles.ephemeralNoticeBody}>
-          Encrypted local buffer • Auto-purges after proof signing • 11:59 PM
-          daily settlement reminder.
-        </Text>
+        <View style={styles.ephemeralNoticeFooter}>
+          <Text style={styles.ephemeralNoticeCounts}>
+            {quickMealItems.length}{" "}
+            {quickMealItems.length === 1 ? "meal" : "meals"} •{" "}
+            {detailedFoodItems.length}{" "}
+            {detailedFoodItems.length === 1 ? "food item" : "food items"} •{" "}
+            {workoutStats.completedCount}/{workoutStats.totalCount} exercises •{" "}
+            {todaySteps.toLocaleString()} steps
+            {ephemeralStepLogsCount > 0
+              ? ` (${ephemeralStepLogsCount} step updates)`
+              : ""}
+          </Text>
+          <Text style={styles.ephemeralNoticeBody}>
+            Encrypted local buffer • Auto-purges after proof signing • 11:59 PM
+            daily settlement reminder.
+          </Text>
+        </View>
       </View>
 
       {/* Celebratory Completion Banner */}
@@ -2421,7 +2427,10 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
           <View style={styles.celebrationActionsRow}>
             {!isLiveConfirmedClaim ? (
               <Pressable
-                style={styles.l2MintButton}
+                style={({ pressed }) => [
+                  styles.l2MintButton,
+                  pressed ? styles.buttonPressed : null
+                ]}
                 onPress={handleSimulateL2Mint}
               >
                 <Text style={styles.l2MintButtonText}>
@@ -2431,9 +2440,10 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
             ) : null}
 
             <Pressable
-              style={[
+              style={({ pressed }) => [
                 styles.inspectProofButton,
-                isLiveConfirmedClaim ? styles.inspectProofButtonFull : null
+                isLiveConfirmedClaim ? styles.inspectProofButtonFull : null,
+                pressed ? styles.buttonPressed : null
               ]}
               onPress={() => {
                 setIsPayloadModalOpen(true);
@@ -2456,10 +2466,11 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
                 disabled: hasSharedCurrentProof || isSharingToFeed
               }}
               disabled={hasSharedCurrentProof || isSharingToFeed}
-              style={[
+              style={({ pressed }) => [
                 styles.shareProofBtn,
                 hasSharedCurrentProof ? styles.shareProofBtnShared : null,
-                isSharingToFeed ? styles.buttonDisabled : null
+                isSharingToFeed ? styles.buttonDisabled : null,
+                pressed ? styles.buttonPressed : null
               ]}
               onPress={() => {
                 void handleShareProofToFeed();
@@ -2512,10 +2523,14 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
                 <Pressable
                   accessibilityRole="link"
                   accessibilityLabel="View transaction on Arbiscan Sepolia"
+                  hitSlop={8}
                   onPress={() => {
                     void Linking.openURL(lastExplorerUrl).catch(() => undefined);
                   }}
-                  style={{ marginTop: 6 }}
+                  style={({ pressed }) => [
+                    styles.l2ExplorerLinkBtn,
+                    pressed ? styles.buttonPressed : null
+                  ]}
                 >
                   <Text style={styles.l2ExplorerLink}>
                     View on Arbiscan Sepolia ↗
@@ -2552,9 +2567,10 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
           accessibilityRole="tab"
           accessibilityLabel="Quick Check (<60s)"
           accessibilityState={{ selected: checkInMode === "quick" }}
-          style={[
+          style={({ pressed }) => [
             styles.modeToggleTab,
-            checkInMode === "quick" ? styles.modeToggleTabActive : null
+            checkInMode === "quick" ? styles.modeToggleTabActive : null,
+            pressed ? styles.buttonPressed : null
           ]}
           onPress={() => {
             setCheckInMode("quick");
@@ -2575,9 +2591,10 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
           accessibilityRole="tab"
           accessibilityLabel="Detailed Log"
           accessibilityState={{ selected: checkInMode === "detailed" }}
-          style={[
+          style={({ pressed }) => [
             styles.modeToggleTab,
-            checkInMode === "detailed" ? styles.modeToggleTabActive : null
+            checkInMode === "detailed" ? styles.modeToggleTabActive : null,
+            pressed ? styles.buttonPressed : null
           ]}
           onPress={() => {
             setCheckInMode("detailed");
@@ -2603,13 +2620,14 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
                 accessibilityLabel="Express Workout Done"
                 accessibilityState={{ disabled: isUpdatingTask }}
                 disabled={isUpdatingTask}
-                style={[
+                style={({ pressed }) => [
                   styles.quickActionCard,
                   workoutStats.allCompleted && !isProofLocked
                     ? styles.quickActionCardCompact
                     : null,
                   workoutStats.allCompleted ? styles.quickActionCardCompleted : null,
-                  isUpdatingTask ? styles.buttonDisabled : null
+                  isUpdatingTask ? styles.buttonDisabled : null,
+                  pressed ? styles.buttonPressed : null
                 ]}
                 onPress={() => {
                   void handleQuickWorkoutDone();
@@ -2617,19 +2635,21 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
               >
                 <View
                   style={[
-                    styles.quickIconBadge,
-                    workoutStats.allCompleted ? styles.quickIconBadgeDone : null
+                    styles.quickWorkoutRing,
+                    workoutStats.allCompleted ? styles.quickWorkoutRingDone : null
                   ]}
                 >
-                  <AppIcon
-                    name={workoutStats.allCompleted ? "check" : "activity"}
-                    size={18}
-                    color={
-                      workoutStats.allCompleted
-                        ? theme.colors.success
-                        : theme.colors.accent
-                    }
-                  />
+                  {workoutStats.allCompleted ? (
+                    <AppIcon
+                      name="check"
+                      size={16}
+                      color={theme.colors.accentText}
+                    />
+                  ) : (
+                    <Text style={styles.quickWorkoutRingText}>
+                      {workoutStats.completedCount}/{workoutStats.totalCount}
+                    </Text>
+                  )}
                 </View>
                 <View style={styles.quickActionTextCol}>
                   <Text style={styles.trackTag}>1-TAP WORKOUT</Text>
@@ -2658,9 +2678,11 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
                   accessibilityLabel="Undo Express Workout"
                   accessibilityState={{ disabled: isUpdatingTask }}
                   disabled={isUpdatingTask}
-                  style={[
+                  hitSlop={8}
+                  style={({ pressed }) => [
                     styles.quickUndoBtn,
-                    isUpdatingTask ? styles.buttonDisabled : null
+                    isUpdatingTask ? styles.buttonDisabled : null,
+                    pressed ? styles.buttonPressed : null
                   ]}
                   onPress={() => {
                     void handleUndoQuickWorkout();
@@ -2678,13 +2700,14 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
                 accessibilityLabel="Express Nutrition Target Met"
                 accessibilityState={{ disabled: isUpdatingTask }}
                 disabled={isUpdatingTask}
-                style={[
+                style={({ pressed }) => [
                   styles.quickActionCard,
                   quickMealItems.length > 0 ? styles.quickActionCardCompact : null,
                   localPlan.loggedCaloriesKcal > 0
                     ? styles.quickActionCardCompleted
                     : null,
-                  isUpdatingTask ? styles.buttonDisabled : null
+                  isUpdatingTask ? styles.buttonDisabled : null,
+                  pressed ? styles.buttonPressed : null
                 ]}
                 onPress={() => {
                   void handleQuickNutritionDone();
@@ -2692,28 +2715,27 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
               >
                 <View
                   style={[
-                    styles.quickIconBadge,
-                    localPlan.loggedCaloriesKcal > 0
-                      ? styles.quickIconBadgeDone
-                      : null
+                    styles.quickMealCircle,
+                    quickMealItems.length > 0 ? styles.quickMealCircleLogged : null
                   ]}
                 >
-                  <AppIcon
-                    name={localPlan.loggedCaloriesKcal > 0 ? "check" : "plus"}
-                    size={18}
-                    color={
-                      localPlan.loggedCaloriesKcal > 0
-                        ? theme.colors.success
-                        : theme.colors.accent
-                    }
-                  />
+                  <Text
+                    style={[
+                      styles.quickMealCircleText,
+                      quickMealItems.length > 0
+                        ? styles.quickMealCircleTextLogged
+                        : null
+                    ]}
+                  >
+                    {quickMealItems.length}
+                  </Text>
                 </View>
                 <View style={styles.quickActionTextCol}>
                   <Text style={styles.trackTag}>MULTI-MEAL LOG</Text>
                   <Text style={styles.quickCardTitle}>Quick Meal Log</Text>
                   <Text style={styles.quickCardSub}>
                     {localPlan.loggedCaloriesKcal} / {localPlan.targetCaloriesKcal}{" "}
-                    kcal • {quickMealItems.length}{" "}
+                    kcal • ~{quickMealPreviewKcal} kcal/tap • {quickMealItems.length}{" "}
                     {quickMealItems.length === 1 ? "meal" : "meals"} logged
                   </Text>
                 </View>
@@ -2729,9 +2751,11 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
                   accessibilityLabel="Undo Last Quick Meal"
                   accessibilityState={{ disabled: isUpdatingTask }}
                   disabled={isUpdatingTask}
-                  style={[
+                  hitSlop={8}
+                  style={({ pressed }) => [
                     styles.quickUndoBtn,
-                    isUpdatingTask ? styles.buttonDisabled : null
+                    isUpdatingTask ? styles.buttonDisabled : null,
+                    pressed ? styles.buttonPressed : null
                   ]}
                   onPress={() => {
                     void handleUndoLastQuickMeal();
@@ -2775,8 +2799,8 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
 
               {!isSyncingSteps &&
               (!pedometerAvailable || stepSource === "manual-fallback") ? (
-                <View style={styles.manualProgressBadge}>
-                  <Text style={styles.manualProgressBadgeText}>
+                <View style={styles.manualProgressNote}>
+                  <Text style={styles.manualProgressNoteText}>
                     Manual entry tracked for personal progress (hardware pedometer
                     required for step-only proof unlock)
                   </Text>
@@ -2795,12 +2819,10 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
                 <Text style={styles.trackTag}>NUTRITION</Text>
                 <Text style={styles.trackTitle}>Calorie & Macro Calculator</Text>
               </View>
-              <View style={styles.kcalBadge}>
-                <Text style={styles.kcalBadgeText}>
-                  {localPlan.loggedCaloriesKcal} / {localPlan.targetCaloriesKcal}{" "}
-                  kcal
-                </Text>
-              </View>
+              <Text style={styles.headerReadoutText}>
+                {localPlan.loggedCaloriesKcal} / {localPlan.targetCaloriesKcal}{" "}
+                kcal
+              </Text>
             </View>
 
             {/* Calorie Progress Bar */}
@@ -2815,24 +2837,24 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
 
             {/* Macro Summary Row */}
             <View style={styles.macroSummaryRow}>
-              <View style={styles.macroPill}>
-                <Text style={styles.macroPillLabel}>
+              <View style={styles.macroCell}>
+                <Text style={styles.macroCellLabel}>
                   Protein ({proteinProgressPct}%)
                 </Text>
-                <Text style={styles.macroPillValue}>
+                <Text style={styles.macroCellValue}>
                   {localPlan.loggedProteinGrams}g /{" "}
                   {localPlan.targetProteinGrams}g
                 </Text>
               </View>
-              <View style={styles.macroPill}>
-                <Text style={styles.macroPillLabel}>Carbs</Text>
-                <Text style={styles.macroPillValue}>
+              <View style={[styles.macroCell, styles.macroCellDivided]}>
+                <Text style={styles.macroCellLabel}>Carbs</Text>
+                <Text style={styles.macroCellValue}>
                   {localPlan.loggedCarbsGrams}g / {localPlan.targetCarbsGrams}g
                 </Text>
               </View>
-              <View style={styles.macroPill}>
-                <Text style={styles.macroPillLabel}>Fat</Text>
-                <Text style={styles.macroPillValue}>
+              <View style={[styles.macroCell, styles.macroCellDivided]}>
+                <Text style={styles.macroCellLabel}>Fat</Text>
+                <Text style={styles.macroCellValue}>
                   {localPlan.loggedFatGrams}g / {localPlan.targetFatGrams}g
                 </Text>
               </View>
@@ -2840,7 +2862,12 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
 
             {/* Food Preset Selector */}
             <Text style={styles.sectionSubLabel}>Food Preset</Text>
-            <View style={styles.presetChipGrid}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={styles.presetChipScroll}
+              contentContainerStyle={styles.presetChipRow}
+            >
               {DUAL_TRACK_FOOD_PRESETS.map((preset) => {
                 const isSelected = preset.id === selectedPreset.id;
                 return (
@@ -2849,9 +2876,11 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
                     testID={`food-preset-chip-${preset.id}`}
                     accessibilityRole="button"
                     accessibilityState={{ selected: isSelected }}
-                    style={[
+                    hitSlop={6}
+                    style={({ pressed }) => [
                       styles.presetChip,
-                      isSelected ? styles.presetChipActive : null
+                      isSelected ? styles.presetChipActive : null,
+                      pressed ? styles.buttonPressed : null
                     ]}
                     onPress={() => {
                       setSelectedPresetId(preset.id);
@@ -2872,7 +2901,7 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
                   </Pressable>
                 );
               })}
-            </View>
+            </ScrollView>
 
             {/* Portion Unit Quick Buttons & Custom Input */}
             <Text style={styles.sectionSubLabel}>
@@ -2888,9 +2917,11 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
                       testID={`portion-quick-btn-${qty}`}
                       accessibilityRole="button"
                       accessibilityState={{ selected: isSelected }}
-                      style={[
+                      hitSlop={6}
+                      style={({ pressed }) => [
                         styles.gramQuickBtn,
-                        isSelected ? styles.gramQuickBtnActive : null
+                        isSelected ? styles.gramQuickBtnActive : null,
+                        pressed ? styles.buttonPressed : null
                       ]}
                       onPress={() => {
                         setPortionQuantityInput(String(qty));
@@ -2955,9 +2986,10 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
                 accessibilityLabel="Log Food Portion"
                 accessibilityState={{ disabled: isUpdatingTask }}
                 disabled={isUpdatingTask}
-                style={[
+                style={({ pressed }) => [
                   styles.logFoodBtn,
-                  isUpdatingTask ? styles.buttonDisabled : null
+                  isUpdatingTask ? styles.buttonDisabled : null,
+                  pressed ? styles.buttonPressed : null
                 ]}
                 onPress={() => {
                   void handleLogFoodPortion();
@@ -2989,9 +3021,11 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
                       accessibilityLabel={`Remove ${meal.name}`}
                       accessibilityState={{ disabled: isUpdatingTask }}
                       disabled={isUpdatingTask}
-                      style={[
+                      hitSlop={8}
+                      style={({ pressed }) => [
                         styles.removeFoodBtn,
-                        isUpdatingTask ? styles.buttonDisabled : null
+                        isUpdatingTask ? styles.buttonDisabled : null,
+                        pressed ? styles.buttonPressed : null
                       ]}
                       onPress={() => {
                         void handleRemoveFoodEntry(meal.id);
@@ -3012,69 +3046,98 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
                 <Text style={styles.trackTag}>TRAINING</Text>
                 <Text style={styles.trackTitle}>Workout Checklist</Text>
               </View>
-              <View style={styles.workoutProgressBadge}>
-                <Text style={styles.workoutProgressBadgeText}>
+              <View style={styles.workoutHeaderRight}>
+                <Text
+                  style={[
+                    styles.headerReadoutText,
+                    workoutStats.allCompleted ? styles.headerReadoutSuccess : null
+                  ]}
+                >
                   {workoutStats.completedCount}/{workoutStats.totalCount} (
                   {workoutStats.completionPct}%)
                 </Text>
+                {!isProofLocked && !workoutStats.allCompleted ? (
+                  <Pressable
+                    testID="detailed-workout-mark-all-btn"
+                    accessibilityRole="button"
+                    accessibilityLabel="Mark all exercises done"
+                    accessibilityState={{ disabled: isUpdatingTask }}
+                    disabled={isUpdatingTask}
+                    hitSlop={8}
+                    style={({ pressed }) => [
+                      styles.markAllBtn,
+                      isUpdatingTask ? styles.buttonDisabled : null,
+                      pressed ? styles.buttonPressed : null
+                    ]}
+                    onPress={() => {
+                      void handleQuickWorkoutDone();
+                    }}
+                  >
+                    <Text style={styles.markAllBtnText}>Mark All</Text>
+                  </Pressable>
+                ) : null}
               </View>
             </View>
 
-            {localPlan.exercises.map((exercise) => {
-              const detailText =
-                exercise.durationMinutes !== undefined
-                  ? `${exercise.sets} sets × ${exercise.durationMinutes} min`
-                  : `${exercise.sets} sets × ${exercise.reps ?? 10} reps`;
+            <View style={styles.exerciseList}>
+              {localPlan.exercises.map((exercise, index) => {
+                const detailText =
+                  exercise.durationMinutes !== undefined
+                    ? `${exercise.sets} sets × ${exercise.durationMinutes} min`
+                    : `${exercise.sets} sets × ${exercise.reps ?? 10} reps`;
 
-              return (
-                <Pressable
-                  key={exercise.id}
-                  accessibilityRole="checkbox"
-                  accessibilityLabel={`Toggle Exercise ${exercise.name}`}
-                  accessibilityState={{
-                    checked: exercise.completed,
-                    disabled: isUpdatingTask
-                  }}
-                  disabled={isUpdatingTask}
-                  style={[
-                    styles.exerciseRow,
-                    exercise.completed ? styles.exerciseRowCompleted : null,
-                    isUpdatingTask ? styles.buttonDisabled : null
-                  ]}
-                  onPress={() => {
-                    void handleToggleExercise(exercise.id);
-                  }}
-                >
-                  <View
-                    style={[
-                      styles.checkbox,
-                      exercise.completed ? styles.checkboxChecked : null
+                return (
+                  <Pressable
+                    key={exercise.id}
+                    accessibilityRole="checkbox"
+                    accessibilityLabel={`Toggle Exercise ${exercise.name}`}
+                    accessibilityState={{
+                      checked: exercise.completed,
+                      disabled: isUpdatingTask
+                    }}
+                    disabled={isUpdatingTask}
+                    style={({ pressed }) => [
+                      styles.exerciseRow,
+                      index > 0 ? styles.exerciseRowDivider : null,
+                      exercise.completed ? styles.exerciseRowCompleted : null,
+                      isUpdatingTask ? styles.buttonDisabled : null,
+                      pressed ? styles.buttonPressed : null
                     ]}
+                    onPress={() => {
+                      void handleToggleExercise(exercise.id);
+                    }}
                   >
-                    <Text style={styles.checkboxMark}>
-                      {exercise.completed ? "✓" : ""}
-                    </Text>
-                  </View>
-
-                  <View style={styles.exerciseInfoCol}>
-                    <Text
+                    <View
                       style={[
-                        styles.exerciseName,
-                        exercise.completed ? styles.exerciseNameCompleted : null
+                        styles.checkbox,
+                        exercise.completed ? styles.checkboxChecked : null
                       ]}
                     >
-                      {exercise.name}
-                    </Text>
-                    <Text style={styles.exerciseMeta}>
-                      {exercise.category} • {detailText}
-                      {exercise.scaledForFatigue
-                        ? ` • -${fatigueReductionPct}% Fatigue Scaled`
-                        : ""}
-                    </Text>
-                  </View>
-                </Pressable>
-              );
-            })}
+                      <Text style={styles.checkboxMark}>
+                        {exercise.completed ? "✓" : ""}
+                      </Text>
+                    </View>
+
+                    <View style={styles.exerciseInfoCol}>
+                      <Text
+                        style={[
+                          styles.exerciseName,
+                          exercise.completed ? styles.exerciseNameCompleted : null
+                        ]}
+                      >
+                        {exercise.name}
+                      </Text>
+                      <Text style={styles.exerciseMeta}>
+                        {exercise.category} • {detailText}
+                        {exercise.scaledForFatigue
+                          ? ` • -${fatigueReductionPct}% Fatigue Scaled`
+                          : ""}
+                      </Text>
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </View>
           </View>
 
           {/* TRACK 3: ON-DEVICE STEP COUNTER / MANUAL FALLBACK CARD */}
@@ -3109,8 +3172,8 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
             {!isSyncingSteps &&
             (!pedometerAvailable || stepSource === "manual-fallback") ? (
               <View>
-                <View style={styles.manualProgressBadge}>
-                  <Text style={styles.manualProgressBadgeText}>
+                <View style={styles.manualProgressNote}>
+                  <Text style={styles.manualProgressNoteText}>
                     Manual entry tracked for personal progress (hardware
                     pedometer required for step-only proof unlock)
                   </Text>
@@ -3127,7 +3190,11 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
                       testID="reapply-manual-steps-btn"
                       accessibilityRole="button"
                       accessibilityLabel="Reapply Manual Steps"
-                      style={styles.reapplyStepsBtn}
+                      hitSlop={8}
+                      style={({ pressed }) => [
+                        styles.reapplyStepsBtn,
+                        pressed ? styles.buttonPressed : null
+                      ]}
                       onPress={() => {
                         void handleReapplyManualSteps();
                       }}
@@ -3151,7 +3218,10 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel="Apply Manual Steps"
-                      style={styles.applyStepsBtn}
+                      style={({ pressed }) => [
+                        styles.applyStepsBtn,
+                        pressed ? styles.buttonPressed : null
+                      ]}
                       onPress={() => {
                         void handleApplyManualSteps();
                       }}
@@ -3173,7 +3243,12 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
       {/* CRYPTOGRAPHIC PROOF GATE CARD */}
       <View
         collapsable={false}
-        style={styles.proofGateCard}
+        style={[
+          styles.proofGateCard,
+          canSignProof || isProofLocked
+            ? styles.proofGateCardUnlocked
+            : styles.proofGateCardGated
+        ]}
         onLayout={(event) => {
           const nextY = event?.nativeEvent?.layout?.y;
           if (typeof nextY === "number" && Number.isFinite(nextY)) {
@@ -3182,13 +3257,12 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
         }}
       >
         <View style={styles.proofGateHeader}>
-          <View style={styles.proofGateIconWrap}>
-            <AppIcon name="shield" size={16} color={theme.colors.accent} />
-          </View>
+          <BrandMark size={22} accessibilityLabel="DeHealth Daily Proof" />
           <View style={styles.proofGateHeaderText}>
             <Text style={styles.proofGateTitle}>Daily On-Chain Proof</Text>
             <Text style={styles.proofGateDesc}>
-              Signs a zero-egress EIP-712 digest for Arbitrum Sepolia (+10 $DHT).
+              Verify today&apos;s habit privately on-device and claim +10 $DHT on
+              Arbitrum Sepolia.
             </Text>
           </View>
         </View>
@@ -3202,10 +3276,10 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
             disabled: isSubmitting || isProofLocked
           }}
           disabled={isSubmitting || isProofLocked}
-          style={[
+          style={({ pressed }) => [
             styles.shareToggleRow,
-            shareToCommunityFeed ? styles.shareToggleRowActive : null,
-            isSubmitting || isProofLocked ? styles.buttonDisabled : null
+            isSubmitting || isProofLocked ? styles.buttonDisabled : null,
+            pressed ? styles.buttonPressed : null
           ]}
           onPress={() => {
             setShareToCommunityFeed((prev) => !prev);
@@ -3214,7 +3288,7 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
           <View
             style={[
               styles.checkbox,
-              shareToCommunityFeed ? styles.checkboxChecked : null
+              shareToCommunityFeed ? styles.checkboxCheckedAccent : null
             ]}
           >
             <Text style={styles.checkboxMark}>
@@ -3255,14 +3329,15 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
             accessibilityState={{
               disabled: isSubmitting || !canSignProof || isProofLocked
             }}
-            style={[
+            style={({ pressed }) => [
               styles.signProofPrimaryBtn,
               isProofLocked
                 ? styles.signProofLockedBtn
                 : !canSignProof && !isSubmitting
                   ? styles.signProofUnavailableBtn
                   : null,
-              isSubmitting ? styles.buttonDisabled : null
+              isSubmitting ? styles.buttonDisabled : null,
+              pressed ? styles.buttonPressed : null
             ]}
             disabled={isSubmitting || !canSignProof || isProofLocked}
             onPress={() => {
@@ -3309,7 +3384,10 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
                   testID="checkin-open-wallet-btn"
                   accessibilityRole="button"
                   accessibilityLabel="Open Wallet App"
-                  style={styles.externalWalletOpenBtn}
+                  style={({ pressed }) => [
+                    styles.externalWalletOpenBtn,
+                    pressed ? styles.buttonPressed : null
+                  ]}
                   onPress={onOpenExternalWalletApp}
                 >
                   <Text style={styles.externalWalletOpenBtnText}>
@@ -3321,7 +3399,10 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
                 testID="checkin-cancel-signing-btn"
                 accessibilityRole="button"
                 accessibilityLabel="Cancel Wallet Approval"
-                style={styles.externalWalletCancelBtn}
+                style={({ pressed }) => [
+                  styles.externalWalletCancelBtn,
+                  pressed ? styles.buttonPressed : null
+                ]}
                 onPress={handleCancelPendingSigning}
               >
                 <Text style={styles.externalWalletCancelBtnText}>Cancel</Text>
@@ -3342,62 +3423,69 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
       {/* Express 1-Tap Micro Habits */}
       <View style={styles.expressSection}>
         <Text style={styles.expressSectionTitle}>Express Micro-Habits</Text>
-        {HABIT_CARDS.map((card) => {
-          const isBusy = isSubmitting && activeCardId === card.id;
-          return (
-            <Pressable
-              key={card.id}
-              accessibilityRole="button"
-              accessibilityState={{
-                disabled: isSubmitting || !canSignProof || isProofLocked
-              }}
-              style={[
-                styles.expressCard,
-                isSubmitting || !canSignProof || isProofLocked
-                  ? styles.buttonDisabled
-                  : null
-              ]}
-              disabled={isSubmitting || !canSignProof || isProofLocked}
-              onPress={() => {
-                void handleSignAndDispatchProof(card);
-              }}
-            >
-              <View style={styles.expressIconWrap}>
-                <AppIcon
-                  name={
-                    card.id === "cardio-walk"
-                      ? "activity"
-                      : card.id === "mindful-meal"
-                        ? "heart"
-                        : "sun"
-                  }
-                  size={16}
-                  color={theme.colors.accent}
-                />
-              </View>
-              <View style={styles.expressTextCol}>
-                <Text style={styles.expressTitle}>{card.title}</Text>
-                <Text style={styles.expressSub}>{card.durationText}</Text>
-              </View>
-              <Text
-                style={[
-                  styles.expressCta,
-                  {
-                    color: isProofLocked
-                      ? theme.colors.textMuted
-                      : theme.colors.accent
-                  }
+        <Text style={styles.expressSectionSub}>
+          1-Tap Sign signs and locks today&apos;s daily proof directly.
+        </Text>
+        <View style={styles.expressGroupCard}>
+          {HABIT_CARDS.map((card, index) => {
+            const isBusy = isSubmitting && activeCardId === card.id;
+            const iconName =
+              card.id === "cardio-walk"
+                ? "activity"
+                : card.id === "mindful-meal"
+                  ? "heart"
+                  : "sun";
+            const iconColor =
+              card.id === "cardio-walk"
+                ? theme.colors.accent
+                : card.id === "mindful-meal"
+                  ? theme.colors.success
+                  : theme.colors.streak;
+            return (
+              <Pressable
+                key={card.id}
+                accessibilityRole="button"
+                accessibilityState={{
+                  disabled: isSubmitting || !canSignProof || isProofLocked
+                }}
+                style={({ pressed }) => [
+                  styles.expressRow,
+                  index > 0 ? styles.expressRowDivider : null,
+                  isSubmitting || !canSignProof || isProofLocked
+                    ? styles.buttonDisabled
+                    : null,
+                  pressed ? styles.buttonPressed : null
                 ]}
+                disabled={isSubmitting || !canSignProof || isProofLocked}
+                onPress={() => {
+                  void handleSignAndDispatchProof(card);
+                }}
               >
-                {isProofLocked
-                  ? "Claimed ✓"
-                  : isBusy
-                    ? "Signing..."
-                    : "1-Tap Sign →"}
-              </Text>
-            </Pressable>
-          );
-        })}
+                <View style={styles.expressIconSlot}>
+                  <AppIcon name={iconName} size={18} color={iconColor} />
+                </View>
+                <View style={styles.expressTextCol}>
+                  <Text style={styles.expressTitle}>{card.title}</Text>
+                  <Text style={styles.expressSub}>{card.durationText}</Text>
+                </View>
+                <Text
+                  style={[
+                    styles.expressCta,
+                    isProofLocked
+                      ? styles.expressCtaLocked
+                      : styles.expressCtaActive
+                  ]}
+                >
+                  {isProofLocked
+                    ? "Claimed ✓"
+                    : isBusy
+                      ? "Signing..."
+                      : "1-Tap Sign →"}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
       </View>
 
       {/* Proof Payload Inspector Modal */}
@@ -3451,7 +3539,10 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
               </View>
             ) : null}
             <Pressable
-              style={styles.modalCloseBtn}
+              style={({ pressed }) => [
+                styles.modalCloseBtn,
+                pressed ? styles.buttonPressed : null
+              ]}
               onPress={() => {
                 setIsPayloadModalOpen(false);
               }}
@@ -3486,18 +3577,12 @@ function createStyles(theme: ThemeTokens) {
       marginBottom: 8,
       gap: 8
     },
-    dayBadgePill: {
-      backgroundColor: colors.accentSoft,
-      paddingHorizontal: 10,
-      paddingVertical: 4,
-      borderRadius: radii.pill
-    },
     dayBadge: {
       ...typography.tabularNums,
       fontSize: 11,
       fontWeight: "700",
-      color: colors.accent,
-      letterSpacing: 0.4
+      color: colors.textMuted,
+      letterSpacing: 0.6
     },
     fatiguePillWrap: {
       flexDirection: "row",
@@ -3513,16 +3598,12 @@ function createStyles(theme: ThemeTokens) {
       fontWeight: "700",
       color: colors.warning
     },
-    sovereigntyPillWrap: {
+    sovereigntyInline: {
       flexDirection: "row",
       alignItems: "center",
-      gap: 4,
-      backgroundColor: colors.successSoft,
-      paddingHorizontal: 10,
-      paddingVertical: 4,
-      borderRadius: radii.pill
+      gap: 4
     },
-    sovereigntyPill: {
+    sovereigntyInlineText: {
       fontSize: 11,
       fontWeight: "600",
       color: colors.success
@@ -3550,16 +3631,17 @@ function createStyles(theme: ThemeTokens) {
     },
     summaryMetricsGrid: {
       flexDirection: "row",
-      gap: 8,
       marginBottom: 12
     },
     summaryMetricCell: {
       flex: 1,
-      backgroundColor: colors.surfaceMuted,
-      borderRadius: radii.md,
-      paddingVertical: 8,
-      paddingHorizontal: 6,
+      paddingVertical: 4,
+      paddingHorizontal: 4,
       alignItems: "center"
+    },
+    summaryMetricCellDivided: {
+      borderLeftWidth: 1,
+      borderLeftColor: colors.border
     },
     summaryMetricValue: {
       ...typography.tabularNums,
@@ -3605,6 +3687,12 @@ function createStyles(theme: ThemeTokens) {
       fontWeight: "600",
       color: colors.textSecondary
     },
+    ephemeralNoticeFooter: {
+      borderTopWidth: 1,
+      borderTopColor: colors.border,
+      paddingTop: 10,
+      marginTop: 2
+    },
     ephemeralNoticeCounts: {
       ...typography.tabularNums,
       fontSize: 11,
@@ -3621,7 +3709,7 @@ function createStyles(theme: ThemeTokens) {
       flexDirection: "row",
       gap: 6,
       backgroundColor: colors.surfaceMuted,
-      borderRadius: radii.pill,
+      borderRadius: radii.md,
       padding: 4,
       borderWidth: 1,
       borderColor: colors.border,
@@ -3629,10 +3717,10 @@ function createStyles(theme: ThemeTokens) {
     },
     modeToggleTab: {
       flex: 1,
-      minHeight: 38,
-      paddingVertical: 8,
+      minHeight: 44,
+      paddingVertical: 10,
       paddingHorizontal: 12,
-      borderRadius: radii.pill,
+      borderRadius: radii.sm,
       alignItems: "center",
       justifyContent: "center"
     },
@@ -3708,10 +3796,12 @@ function createStyles(theme: ThemeTokens) {
     },
     l2MintButton: {
       flex: 1,
+      minHeight: 44,
       backgroundColor: colors.accent,
-      paddingVertical: 10,
+      paddingVertical: 11,
       borderRadius: radii.md,
-      alignItems: "center"
+      alignItems: "center",
+      justifyContent: "center"
     },
     l2MintButtonText: {
       fontSize: 12,
@@ -3719,13 +3809,15 @@ function createStyles(theme: ThemeTokens) {
       color: colors.accentText
     },
     inspectProofButton: {
+      minHeight: 44,
       paddingHorizontal: 14,
-      paddingVertical: 10,
+      paddingVertical: 11,
       borderRadius: radii.md,
       borderWidth: 1,
       borderColor: colors.borderStrong,
       backgroundColor: colors.surface,
-      alignItems: "center"
+      alignItems: "center",
+      justifyContent: "center"
     },
     inspectProofButtonFull: {
       flex: 1
@@ -3751,6 +3843,11 @@ function createStyles(theme: ThemeTokens) {
       fontFamily: "monospace",
       color: colors.textSecondary,
       marginTop: 2
+    },
+    l2ExplorerLinkBtn: {
+      marginTop: 6,
+      paddingVertical: 6,
+      alignSelf: "flex-start"
     },
     l2ExplorerLink: {
       fontSize: 12,
@@ -3780,7 +3877,7 @@ function createStyles(theme: ThemeTokens) {
     trackTag: {
       fontSize: 10,
       fontWeight: "700",
-      color: colors.accent,
+      color: colors.textMuted,
       letterSpacing: 0.6,
       marginBottom: 2
     },
@@ -3789,14 +3886,30 @@ function createStyles(theme: ThemeTokens) {
       fontWeight: "700",
       color: colors.textPrimary
     },
-    kcalBadge: {
-      backgroundColor: colors.accentSoft,
-      paddingHorizontal: 10,
-      paddingVertical: 5,
-      borderRadius: radii.pill
-    },
-    kcalBadgeText: {
+    headerReadoutText: {
       ...typography.tabularNums,
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.textSecondary,
+      textAlign: "right"
+    },
+    headerReadoutSuccess: {
+      color: colors.success
+    },
+    workoutHeaderRight: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8
+    },
+    markAllBtn: {
+      backgroundColor: colors.accentSoft,
+      borderRadius: radii.sm,
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      minHeight: 32,
+      justifyContent: "center"
+    },
+    markAllBtnText: {
       fontSize: 11,
       fontWeight: "700",
       color: colors.accent
@@ -3815,23 +3928,28 @@ function createStyles(theme: ThemeTokens) {
     },
     macroSummaryRow: {
       flexDirection: "row",
-      gap: 8,
+      borderTopWidth: 1,
+      borderBottomWidth: 1,
+      borderColor: colors.border,
+      paddingVertical: 8,
       marginBottom: 14
     },
-    macroPill: {
+    macroCell: {
       flex: 1,
-      backgroundColor: colors.surfaceMuted,
-      borderRadius: radii.md,
-      padding: 8,
+      paddingHorizontal: 6,
       alignItems: "center"
     },
-    macroPillLabel: {
+    macroCellDivided: {
+      borderLeftWidth: 1,
+      borderLeftColor: colors.border
+    },
+    macroCellLabel: {
       fontSize: 10,
       fontWeight: "600",
       color: colors.textMuted,
       marginBottom: 2
     },
-    macroPillValue: {
+    macroCellValue: {
       ...typography.tabularNums,
       fontSize: 12,
       fontWeight: "700",
@@ -3843,17 +3961,21 @@ function createStyles(theme: ThemeTokens) {
       color: colors.textSecondary,
       marginBottom: 8
     },
-    presetChipGrid: {
-      flexDirection: "row",
-      flexWrap: "wrap",
-      gap: 6,
+    presetChipScroll: {
       marginBottom: 12
+    },
+    presetChipRow: {
+      flexDirection: "row",
+      gap: 8,
+      paddingRight: 4
     },
     presetChip: {
       backgroundColor: colors.surfaceMuted,
-      paddingHorizontal: 10,
-      paddingVertical: 7,
-      borderRadius: radii.pill,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      minHeight: 36,
+      justifyContent: "center",
+      borderRadius: radii.sm,
       borderWidth: 1,
       borderColor: colors.border
     },
@@ -3886,7 +4008,9 @@ function createStyles(theme: ThemeTokens) {
     gramQuickBtn: {
       backgroundColor: colors.surfaceMuted,
       paddingHorizontal: 10,
-      paddingVertical: 6,
+      paddingVertical: 7,
+      minHeight: 34,
+      justifyContent: "center",
       borderRadius: radii.sm,
       borderWidth: 1,
       borderColor: colors.border
@@ -3908,6 +4032,7 @@ function createStyles(theme: ThemeTokens) {
     gramInput: {
       ...typography.tabularNums,
       width: 72,
+      minHeight: 40,
       backgroundColor: colors.surfaceMuted,
       borderWidth: 1,
       borderColor: colors.accent,
@@ -3923,9 +4048,10 @@ function createStyles(theme: ThemeTokens) {
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "space-between",
-      backgroundColor: colors.surfaceMuted,
-      borderRadius: radii.md,
-      padding: 12
+      borderTopWidth: 1,
+      borderTopColor: colors.border,
+      paddingTop: 12,
+      marginTop: 2
     },
     portionPreviewTextCol: {
       flex: 1,
@@ -3945,9 +4071,12 @@ function createStyles(theme: ThemeTokens) {
     },
     logFoodBtn: {
       backgroundColor: colors.accent,
-      paddingHorizontal: 14,
-      paddingVertical: 9,
-      borderRadius: radii.md
+      minHeight: 44,
+      paddingHorizontal: 16,
+      paddingVertical: 10,
+      borderRadius: radii.md,
+      alignItems: "center",
+      justifyContent: "center"
     },
     logFoodBtnText: {
       fontSize: 12,
@@ -3971,7 +4100,7 @@ function createStyles(theme: ThemeTokens) {
       alignItems: "center",
       justifyContent: "space-between",
       gap: 8,
-      paddingVertical: 6,
+      paddingVertical: 8,
       borderBottomWidth: 1,
       borderBottomColor: colors.surfaceMuted
     },
@@ -3992,40 +4121,35 @@ function createStyles(theme: ThemeTokens) {
     },
     removeFoodBtn: {
       backgroundColor: colors.dangerSoft,
-      borderRadius: radii.pill,
+      borderRadius: radii.sm,
       paddingHorizontal: 10,
-      paddingVertical: 5
+      paddingVertical: 6,
+      minHeight: 32,
+      justifyContent: "center"
     },
     removeFoodBtnText: {
       fontSize: 11,
       fontWeight: "700",
       color: colors.danger
     },
-    workoutProgressBadge: {
-      backgroundColor: colors.successSoft,
-      paddingHorizontal: 10,
-      paddingVertical: 5,
-      borderRadius: radii.pill
-    },
-    workoutProgressBadgeText: {
-      ...typography.tabularNums,
-      fontSize: 11,
-      fontWeight: "700",
-      color: colors.success
+    exerciseList: {
+      borderTopWidth: 1,
+      borderTopColor: colors.border
     },
     exerciseRow: {
       flexDirection: "row",
       alignItems: "center",
-      backgroundColor: colors.surfaceMuted,
-      borderRadius: radii.md,
-      padding: 12,
-      marginBottom: 8,
-      borderWidth: 1,
-      borderColor: colors.border
+      minHeight: 52,
+      paddingVertical: 12,
+      paddingHorizontal: 8
+    },
+    exerciseRowDivider: {
+      borderTopWidth: 1,
+      borderTopColor: colors.border
     },
     exerciseRowCompleted: {
-      borderColor: colors.success,
-      backgroundColor: colors.successSoft
+      backgroundColor: colors.successSoft,
+      borderRadius: radii.sm
     },
     checkbox: {
       width: 22,
@@ -4039,6 +4163,10 @@ function createStyles(theme: ThemeTokens) {
       marginRight: 12
     },
     checkboxChecked: {
+      backgroundColor: colors.success,
+      borderColor: colors.success
+    },
+    checkboxCheckedAccent: {
       backgroundColor: colors.accent,
       borderColor: colors.accent
     },
@@ -4070,21 +4198,20 @@ function createStyles(theme: ThemeTokens) {
       marginBottom: 16,
       borderWidth: 1,
       borderColor: colors.border,
+      borderLeftWidth: 3,
       ...shadows.card
+    },
+    proofGateCardUnlocked: {
+      borderLeftColor: colors.success
+    },
+    proofGateCardGated: {
+      borderLeftColor: colors.borderStrong
     },
     proofGateHeader: {
       flexDirection: "row",
       alignItems: "center",
       gap: 10,
       marginBottom: 12
-    },
-    proofGateIconWrap: {
-      width: 34,
-      height: 34,
-      borderRadius: radii.md,
-      backgroundColor: colors.accentSoft,
-      alignItems: "center",
-      justifyContent: "center"
     },
     proofGateHeaderText: {
       flex: 1
@@ -4133,6 +4260,9 @@ function createStyles(theme: ThemeTokens) {
     buttonDisabled: {
       opacity: 0.55
     },
+    buttonPressed: {
+      opacity: 0.78
+    },
     statusText: {
       marginTop: 10,
       fontSize: 12,
@@ -4144,35 +4274,46 @@ function createStyles(theme: ThemeTokens) {
       marginTop: 4
     },
     expressSectionTitle: {
-      fontSize: 12,
+      fontSize: 11,
       fontWeight: "700",
       textTransform: "uppercase",
-      letterSpacing: 0.5,
+      letterSpacing: 0.6,
       color: colors.textMuted,
-      marginBottom: 8
+      marginBottom: 3
     },
-    expressCard: {
-      flexDirection: "row",
-      alignItems: "center",
+    expressSectionSub: {
+      fontSize: 12,
+      color: colors.textSecondary,
+      marginBottom: 10,
+      lineHeight: 17
+    },
+    expressGroupCard: {
       backgroundColor: colors.surface,
       borderWidth: 1,
       borderColor: colors.border,
-      borderRadius: radii.md,
-      padding: 12,
-      marginBottom: 8,
+      borderRadius: radii.lg,
       ...shadows.card
     },
-    expressIconWrap: {
-      width: 34,
-      height: 34,
-      borderRadius: radii.sm,
-      backgroundColor: colors.accentSoft,
+    expressRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      minHeight: 56,
+      paddingHorizontal: 14,
+      paddingVertical: 12
+    },
+    expressRowDivider: {
+      borderTopWidth: 1,
+      borderTopColor: colors.border
+    },
+    expressIconSlot: {
+      width: 24,
       alignItems: "center",
       justifyContent: "center",
       marginRight: 10
     },
     expressTextCol: {
-      flex: 1
+      flex: 1,
+      marginRight: 8
     },
     expressTitle: {
       fontSize: 13,
@@ -4187,6 +4328,12 @@ function createStyles(theme: ThemeTokens) {
     expressCta: {
       fontSize: 12,
       fontWeight: "700"
+    },
+    expressCtaActive: {
+      color: colors.accent
+    },
+    expressCtaLocked: {
+      color: colors.textMuted
     },
     modalBackdrop: {
       flex: 1,
@@ -4225,24 +4372,44 @@ function createStyles(theme: ThemeTokens) {
     },
     modalCloseBtn: {
       backgroundColor: colors.accent,
+      minHeight: 44,
       paddingVertical: 11,
       borderRadius: radii.md,
-      alignItems: "center"
+      alignItems: "center",
+      justifyContent: "center"
     },
     modalCloseBtnText: {
       fontSize: 13,
       fontWeight: "700",
       color: colors.accentText
     },
-    manualStepBadge: {
-      backgroundColor: colors.warningSoft,
-      paddingHorizontal: 10,
-      paddingVertical: 5,
-      borderRadius: radii.pill
+    stepStatusInline: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 6
     },
-    manualStepBadgeText: {
+    stepStatusDot: {
+      width: 6,
+      height: 6,
+      borderRadius: 3
+    },
+    stepStatusDotHardware: {
+      backgroundColor: colors.success
+    },
+    stepStatusDotManual: {
+      backgroundColor: colors.warning
+    },
+    stepStatusDotSyncing: {
+      backgroundColor: colors.accent
+    },
+    stepStatusInlineText: {
       fontSize: 11,
-      fontWeight: "700",
+      fontWeight: "700"
+    },
+    stepStatusTextHardware: {
+      color: colors.success
+    },
+    stepStatusTextManual: {
       color: colors.warning
     },
     stepSummaryRow: {
@@ -4277,14 +4444,13 @@ function createStyles(theme: ThemeTokens) {
       minHeight: 16,
       marginBottom: 8
     },
-    manualProgressBadge: {
-      backgroundColor: colors.surfaceMuted,
-      borderRadius: radii.md,
-      paddingHorizontal: 10,
-      paddingVertical: 8,
+    manualProgressNote: {
+      borderTopWidth: 1,
+      borderTopColor: colors.border,
+      paddingTop: 8,
       marginBottom: 8
     },
-    manualProgressBadgeText: {
+    manualProgressNoteText: {
       fontSize: 11,
       fontWeight: "500",
       color: colors.textSecondary,
@@ -4305,6 +4471,7 @@ function createStyles(theme: ThemeTokens) {
     manualStepInput: {
       ...typography.tabularNums,
       flex: 1,
+      minHeight: 44,
       backgroundColor: colors.surfaceMuted,
       borderWidth: 1,
       borderColor: colors.border,
@@ -4317,9 +4484,12 @@ function createStyles(theme: ThemeTokens) {
     },
     applyStepsBtn: {
       backgroundColor: colors.accent,
+      minHeight: 44,
       paddingHorizontal: 16,
       paddingVertical: 10,
-      borderRadius: radii.md
+      borderRadius: radii.md,
+      alignItems: "center",
+      justifyContent: "center"
     },
     applyStepsBtnText: {
       fontSize: 12,
@@ -4350,6 +4520,8 @@ function createStyles(theme: ThemeTokens) {
       borderColor: colors.borderStrong,
       paddingHorizontal: 12,
       paddingVertical: 6,
+      minHeight: 32,
+      justifyContent: "center",
       borderRadius: radii.sm
     },
     reapplyStepsBtnText: {
@@ -4366,9 +4538,11 @@ function createStyles(theme: ThemeTokens) {
     quickUndoBtn: {
       alignSelf: "flex-end",
       backgroundColor: colors.dangerSoft,
-      borderRadius: radii.pill,
+      borderRadius: radii.sm,
       paddingHorizontal: 10,
-      paddingVertical: 5
+      paddingVertical: 6,
+      minHeight: 32,
+      justifyContent: "center"
     },
     quickUndoBtnText: {
       ...typography.tabularNums,
@@ -4392,6 +4566,7 @@ function createStyles(theme: ThemeTokens) {
     quickActionCard: {
       flexDirection: "row",
       alignItems: "center",
+      minHeight: 68,
       backgroundColor: colors.surface,
       borderRadius: radii.lg,
       padding: 14,
@@ -4405,16 +4580,49 @@ function createStyles(theme: ThemeTokens) {
       borderColor: colors.success,
       backgroundColor: colors.successSoft
     },
-    quickIconBadge: {
-      width: 38,
-      height: 38,
-      borderRadius: radii.md,
-      backgroundColor: colors.accentSoft,
+    quickWorkoutRing: {
+      width: 32,
+      height: 32,
+      borderRadius: 16,
+      borderWidth: 1.5,
+      borderColor: colors.borderStrong,
+      backgroundColor: "transparent",
       alignItems: "center",
       justifyContent: "center"
     },
-    quickIconBadgeDone: {
-      backgroundColor: colors.surface
+    quickWorkoutRingDone: {
+      backgroundColor: colors.success,
+      borderColor: colors.success
+    },
+    quickWorkoutRingText: {
+      ...typography.tabularNums,
+      fontSize: 10,
+      fontWeight: "700",
+      color: colors.textSecondary
+    },
+    quickMealCircle: {
+      width: 32,
+      height: 32,
+      borderRadius: 16,
+      borderWidth: 1.5,
+      borderColor: colors.accent,
+      backgroundColor: "transparent",
+      alignItems: "center",
+      justifyContent: "center"
+    },
+    quickMealCircleLogged: {
+      backgroundColor: colors.successSoft,
+      borderColor: colors.success
+    },
+    quickMealCircleText: {
+      ...typography.tabularNums,
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.accent
+    },
+    quickMealCircleTextLogged: {
+      fontWeight: "800",
+      color: colors.success
     },
     quickActionTextCol: {
       flex: 1
@@ -4441,16 +4649,12 @@ function createStyles(theme: ThemeTokens) {
     shareToggleRow: {
       flexDirection: "row",
       alignItems: "center",
-      backgroundColor: colors.surfaceMuted,
-      borderRadius: radii.md,
-      padding: 11,
-      marginBottom: 12,
-      borderWidth: 1,
-      borderColor: colors.border
-    },
-    shareToggleRowActive: {
-      borderColor: colors.accent,
-      backgroundColor: colors.accentSoft
+      minHeight: 48,
+      borderTopWidth: 1,
+      borderTopColor: colors.border,
+      paddingVertical: 12,
+      paddingHorizontal: 2,
+      marginBottom: 12
     },
     shareToggleTextCol: {
       flex: 1
@@ -4467,6 +4671,7 @@ function createStyles(theme: ThemeTokens) {
     },
     shareProofBtn: {
       marginTop: 10,
+      minHeight: 44,
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "center",
@@ -4507,11 +4712,13 @@ function createStyles(theme: ThemeTokens) {
     },
     externalWalletOpenBtn: {
       flex: 1,
+      minHeight: 44,
       backgroundColor: colors.accent,
       borderRadius: radii.md,
       paddingVertical: 10,
       paddingHorizontal: 12,
-      alignItems: "center"
+      alignItems: "center",
+      justifyContent: "center"
     },
     externalWalletOpenBtnText: {
       fontSize: 12,
@@ -4519,11 +4726,13 @@ function createStyles(theme: ThemeTokens) {
       color: colors.accentText
     },
     externalWalletCancelBtn: {
+      minHeight: 44,
       backgroundColor: colors.dangerSoft,
       borderRadius: radii.md,
       paddingVertical: 10,
       paddingHorizontal: 14,
-      alignItems: "center"
+      alignItems: "center",
+      justifyContent: "center"
     },
     externalWalletCancelBtnText: {
       fontSize: 12,
