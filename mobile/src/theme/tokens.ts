@@ -45,6 +45,16 @@ export interface RadiiScale {
   readonly pill: number;
 }
 
+export const FONT_FAMILIES = {
+  sansRegular: "PlusJakartaSans_400Regular",
+  sansMedium: "PlusJakartaSans_500Medium",
+  sansSemiBold: "PlusJakartaSans_600SemiBold",
+  sansBold: "PlusJakartaSans_700Bold",
+  sansExtraBold: "PlusJakartaSans_800ExtraBold",
+  monoRegular: "JetBrainsMono_400Regular",
+  monoMedium: "JetBrainsMono_500Medium"
+} as const;
+
 export interface TypographyScale {
   readonly hero: TextStyle;
   readonly h1: TextStyle;
@@ -55,7 +65,28 @@ export interface TypographyScale {
   readonly caption: TextStyle;
   readonly label: TextStyle;
   readonly mono: TextStyle;
+  readonly monoMedium: TextStyle;
   readonly tabularNums: TextStyle;
+  readonly weightRegular: TextStyle;
+  readonly weightMedium: TextStyle;
+  readonly weightSemiBold: TextStyle;
+  readonly weightBold: TextStyle;
+  readonly weightExtraBold: TextStyle;
+}
+
+export interface ButtonPresetStyle {
+  readonly container: ViewStyle;
+  readonly label: TextStyle;
+}
+
+export interface ButtonPresets {
+  readonly primary: ButtonPresetStyle;
+  readonly primaryLocked: ButtonPresetStyle;
+  readonly primaryUnavailable: ButtonPresetStyle;
+  readonly secondaryTonal: ButtonPresetStyle;
+  readonly secondaryOutlined: ButtonPresetStyle;
+  readonly tertiary: ButtonPresetStyle;
+  readonly tertiaryDanger: ButtonPresetStyle;
 }
 
 export interface ShadowPresets {
@@ -72,6 +103,7 @@ export interface ThemeTokens {
   readonly spacing: SpacingScale;
   readonly radii: RadiiScale;
   readonly typography: TypographyScale;
+  readonly buttons: ButtonPresets;
   readonly shadows: ShadowPresets;
 }
 
@@ -97,59 +129,252 @@ export const TABULAR_NUMS_STYLE: TextStyle = {
   fontVariant: ["tabular-nums"]
 };
 
-export const TYPOGRAPHY: TypographyScale = {
-  hero: {
-    fontSize: 32,
-    lineHeight: 38,
-    fontWeight: "800",
-    letterSpacing: -0.6
-  },
-  h1: {
-    fontSize: 22,
-    lineHeight: 28,
-    fontWeight: "800",
-    letterSpacing: -0.4
-  },
-  h2: {
-    fontSize: 17,
-    lineHeight: 22,
-    fontWeight: "700",
-    letterSpacing: -0.2
-  },
-  h3: {
-    fontSize: 15,
-    lineHeight: 20,
-    fontWeight: "700"
-  },
-  body: {
+type SansFontWeight = "400" | "500" | "600" | "700" | "800";
+type MonoFontWeight = "400" | "500";
+
+function buildSansFace(
+  weight: SansFontWeight,
+  fontsLoaded: boolean
+): Pick<TextStyle, "fontFamily" | "fontWeight"> {
+  if (!fontsLoaded) {
+    return { fontWeight: weight };
+  }
+  const familyByWeight: Readonly<Record<SansFontWeight, string>> = {
+    "400": FONT_FAMILIES.sansRegular,
+    "500": FONT_FAMILIES.sansMedium,
+    "600": FONT_FAMILIES.sansSemiBold,
+    "700": FONT_FAMILIES.sansBold,
+    "800": FONT_FAMILIES.sansExtraBold
+  };
+  return {
+    fontFamily: familyByWeight[weight],
+    fontWeight: undefined
+  };
+}
+
+function buildMonoFace(
+  weight: MonoFontWeight,
+  fontsLoaded: boolean
+): Pick<TextStyle, "fontFamily" | "fontWeight"> {
+  if (!fontsLoaded) {
+    return {
+      fontFamily: "monospace",
+      fontWeight: weight
+    };
+  }
+  return {
+    fontFamily:
+      weight === "500" ? FONT_FAMILIES.monoMedium : FONT_FAMILIES.monoRegular,
+    fontWeight: undefined
+  };
+}
+
+/**
+ * Builds the DeHealth typography scale for the current font-loading state.
+ * When custom Google Fonts are loaded (`fontsLoaded === true`), every token sets
+ * its exact weight-matched `fontFamily` face and explicitly sets
+ * `fontWeight: undefined` to avoid Android/Hermes Roboto fallback.
+ */
+export function buildTypography(fontsLoaded: boolean): TypographyScale {
+  const weightRegular = buildSansFace("400", fontsLoaded);
+  const weightMedium = buildSansFace("500", fontsLoaded);
+  const weightSemiBold = buildSansFace("600", fontsLoaded);
+  const weightBold = buildSansFace("700", fontsLoaded);
+  const weightExtraBold = buildSansFace("800", fontsLoaded);
+
+  return {
+    hero: {
+      fontSize: 32,
+      lineHeight: 38,
+      letterSpacing: -0.6,
+      ...weightExtraBold
+    },
+    h1: {
+      fontSize: 22,
+      lineHeight: 28,
+      letterSpacing: -0.4,
+      ...weightExtraBold
+    },
+    h2: {
+      fontSize: 17,
+      lineHeight: 22,
+      letterSpacing: -0.2,
+      ...weightBold
+    },
+    h3: {
+      fontSize: 15,
+      lineHeight: 20,
+      ...weightBold
+    },
+    body: {
+      fontSize: 14,
+      lineHeight: 20,
+      ...weightRegular
+    },
+    bodySmall: {
+      fontSize: 13,
+      lineHeight: 18,
+      ...weightRegular
+    },
+    caption: {
+      fontSize: 12,
+      lineHeight: 16,
+      ...weightMedium
+    },
+    label: {
+      fontSize: 11,
+      lineHeight: 14,
+      letterSpacing: 0.6,
+      textTransform: "uppercase",
+      ...weightBold
+    },
+    mono: {
+      fontSize: 12,
+      lineHeight: 17,
+      ...buildMonoFace("400", fontsLoaded)
+    },
+    monoMedium: {
+      fontSize: 12,
+      lineHeight: 17,
+      ...buildMonoFace("500", fontsLoaded)
+    },
+    tabularNums: TABULAR_NUMS_STYLE,
+    weightRegular,
+    weightMedium,
+    weightSemiBold,
+    weightBold,
+    weightExtraBold
+  };
+}
+
+export const TYPOGRAPHY: TypographyScale = buildTypography(false);
+
+export function buildButtons(
+  colors: ThemeColors,
+  typography: TypographyScale
+): ButtonPresets {
+  const primaryBaseContainer: ViewStyle = {
+    borderRadius: RADII.md,
+    minHeight: 48,
+    paddingVertical: 13,
+    paddingHorizontal: 16,
+    alignItems: "center",
+    justifyContent: "center"
+  };
+
+  const primaryBaseLabel: TextStyle = {
+    ...typography.body,
+    ...typography.weightBold,
     fontSize: 14,
-    lineHeight: 20,
-    fontWeight: "400"
-  },
-  bodySmall: {
+    lineHeight: 20
+  };
+
+  const secondaryBaseContainer: ViewStyle = {
+    borderRadius: RADII.md,
+    minHeight: 44,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    alignItems: "center",
+    justifyContent: "center"
+  };
+
+  const secondaryBaseLabel: TextStyle = {
+    ...typography.bodySmall,
+    ...typography.weightSemiBold,
     fontSize: 13,
-    lineHeight: 18,
-    fontWeight: "400"
-  },
-  caption: {
+    lineHeight: 18
+  };
+
+  const tertiaryBaseContainer: ViewStyle = {
+    backgroundColor: "transparent",
+    borderRadius: RADII.sm,
+    minHeight: 44,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    alignItems: "center",
+    justifyContent: "center"
+  };
+
+  const tertiaryBaseLabel: TextStyle = {
+    ...typography.caption,
+    ...typography.weightSemiBold,
     fontSize: 12,
-    lineHeight: 16,
-    fontWeight: "500"
-  },
-  label: {
-    fontSize: 11,
-    lineHeight: 14,
-    fontWeight: "700",
-    letterSpacing: 0.6,
-    textTransform: "uppercase"
-  },
-  mono: {
-    fontSize: 12,
-    lineHeight: 17,
-    fontFamily: "monospace"
-  },
-  tabularNums: TABULAR_NUMS_STYLE
-};
+    lineHeight: 16
+  };
+
+  return {
+    primary: {
+      container: {
+        ...primaryBaseContainer,
+        backgroundColor: colors.accent
+      },
+      label: {
+        ...primaryBaseLabel,
+        color: colors.accentText
+      }
+    },
+    primaryLocked: {
+      container: {
+        ...primaryBaseContainer,
+        backgroundColor: colors.successSoft,
+        borderWidth: 1,
+        borderColor: colors.success
+      },
+      label: {
+        ...primaryBaseLabel,
+        color: colors.success
+      }
+    },
+    primaryUnavailable: {
+      container: {
+        ...primaryBaseContainer,
+        backgroundColor: colors.surfaceMuted,
+        borderWidth: 1,
+        borderColor: colors.borderStrong
+      },
+      label: {
+        ...primaryBaseLabel,
+        color: colors.textMuted
+      }
+    },
+    secondaryTonal: {
+      container: {
+        ...secondaryBaseContainer,
+        backgroundColor: colors.accentSoft
+      },
+      label: {
+        ...secondaryBaseLabel,
+        color: colors.accent
+      }
+    },
+    secondaryOutlined: {
+      container: {
+        ...secondaryBaseContainer,
+        backgroundColor: colors.surface,
+        borderWidth: 1.5,
+        borderColor: colors.borderStrong
+      },
+      label: {
+        ...secondaryBaseLabel,
+        color: colors.textPrimary
+      }
+    },
+    tertiary: {
+      container: tertiaryBaseContainer,
+      label: {
+        ...tertiaryBaseLabel,
+        color: colors.accent
+      }
+    },
+    tertiaryDanger: {
+      container: tertiaryBaseContainer,
+      label: {
+        ...tertiaryBaseLabel,
+        color: colors.danger
+      }
+    }
+  };
+}
 
 function getSafePlatformOs(): string {
   try {
@@ -275,28 +500,39 @@ export const DARK_COLORS: ThemeColors = {
   qrQuietZone: "#FFFFFF"
 };
 
-export const LIGHT_THEME: ThemeTokens = {
-  mode: "light",
-  isDark: false,
-  statusBarStyle: "dark-content",
-  colors: LIGHT_COLORS,
-  spacing: SPACING,
-  radii: RADII,
-  typography: TYPOGRAPHY,
-  shadows: buildShadows(false)
-};
+const TYPOGRAPHY_LOADED: TypographyScale = buildTypography(true);
 
-export const DARK_THEME: ThemeTokens = {
-  mode: "dark",
-  isDark: true,
-  statusBarStyle: "light-content",
-  colors: DARK_COLORS,
-  spacing: SPACING,
-  radii: RADII,
-  typography: TYPOGRAPHY,
-  shadows: buildShadows(true)
-};
+function buildTheme(mode: ThemeMode, fontsLoaded: boolean): ThemeTokens {
+  const isDark = mode === "dark";
+  const colors = isDark ? DARK_COLORS : LIGHT_COLORS;
+  const typography = fontsLoaded ? TYPOGRAPHY_LOADED : TYPOGRAPHY;
+  return {
+    mode,
+    isDark,
+    statusBarStyle: isDark ? "light-content" : "dark-content",
+    colors,
+    spacing: SPACING,
+    radii: RADII,
+    typography,
+    buttons: buildButtons(colors, typography),
+    shadows: buildShadows(isDark)
+  };
+}
 
-export function getThemeForMode(mode: ThemeMode): ThemeTokens {
-  return mode === "dark" ? DARK_THEME : LIGHT_THEME;
+export const LIGHT_THEME: ThemeTokens = buildTheme("light", false);
+
+export const DARK_THEME: ThemeTokens = buildTheme("dark", false);
+
+const LIGHT_THEME_LOADED: ThemeTokens = buildTheme("light", true);
+
+const DARK_THEME_LOADED: ThemeTokens = buildTheme("dark", true);
+
+export function getThemeForMode(
+  mode: ThemeMode,
+  fontsLoaded: boolean = false
+): ThemeTokens {
+  if (mode === "dark") {
+    return fontsLoaded ? DARK_THEME_LOADED : DARK_THEME;
+  }
+  return fontsLoaded ? LIGHT_THEME_LOADED : LIGHT_THEME;
 }

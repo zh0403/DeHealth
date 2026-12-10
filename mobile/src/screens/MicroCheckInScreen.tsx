@@ -2529,6 +2529,7 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
                   }}
                   style={({ pressed }) => [
                     styles.l2ExplorerLinkBtn,
+                    pressed ? styles.tertiaryPressed : null,
                     pressed ? styles.buttonPressed : null
                   ]}
                 >
@@ -2682,6 +2683,7 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
                   style={({ pressed }) => [
                     styles.quickUndoBtn,
                     isUpdatingTask ? styles.buttonDisabled : null,
+                    pressed ? styles.tertiaryDangerPressed : null,
                     pressed ? styles.buttonPressed : null
                   ]}
                   onPress={() => {
@@ -2755,6 +2757,7 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
                   style={({ pressed }) => [
                     styles.quickUndoBtn,
                     isUpdatingTask ? styles.buttonDisabled : null,
+                    pressed ? styles.tertiaryDangerPressed : null,
                     pressed ? styles.buttonPressed : null
                   ]}
                   onPress={() => {
@@ -3025,6 +3028,7 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
                       style={({ pressed }) => [
                         styles.removeFoodBtn,
                         isUpdatingTask ? styles.buttonDisabled : null,
+                        pressed ? styles.tertiaryDangerPressed : null,
                         pressed ? styles.buttonPressed : null
                       ]}
                       onPress={() => {
@@ -3067,6 +3071,7 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
                     style={({ pressed }) => [
                       styles.markAllBtn,
                       isUpdatingTask ? styles.buttonDisabled : null,
+                      pressed ? styles.tertiaryPressed : null,
                       pressed ? styles.buttonPressed : null
                     ]}
                     onPress={() => {
@@ -3401,6 +3406,7 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
                 accessibilityLabel="Cancel Wallet Approval"
                 style={({ pressed }) => [
                   styles.externalWalletCancelBtn,
+                  pressed ? styles.tertiaryDangerPressed : null,
                   pressed ? styles.buttonPressed : null
                 ]}
                 onPress={handleCancelPendingSigning}
@@ -3557,7 +3563,7 @@ export const MicroCheckInScreen: React.FC<MicroCheckInScreenProps> = ({
 };
 
 function createStyles(theme: ThemeTokens) {
-  const { colors, radii, shadows, typography } = theme;
+  const { colors, radii, shadows, typography, buttons } = theme;
   return StyleSheet.create({
     container: {
       flex: 1,
@@ -3578,11 +3584,9 @@ function createStyles(theme: ThemeTokens) {
       gap: 8
     },
     dayBadge: {
+      ...typography.label,
       ...typography.tabularNums,
-      fontSize: 11,
-      fontWeight: "700",
-      color: colors.textMuted,
-      letterSpacing: 0.6
+      color: colors.textMuted
     },
     fatiguePillWrap: {
       flexDirection: "row",
@@ -3594,8 +3598,10 @@ function createStyles(theme: ThemeTokens) {
       borderRadius: radii.pill
     },
     fatiguePill: {
+      ...typography.caption,
+      ...typography.weightBold,
       fontSize: 11,
-      fontWeight: "700",
+      lineHeight: 15,
       color: colors.warning
     },
     sovereigntyInline: {
@@ -3604,19 +3610,19 @@ function createStyles(theme: ThemeTokens) {
       gap: 4
     },
     sovereigntyInlineText: {
+      ...typography.caption,
+      ...typography.weightSemiBold,
       fontSize: 11,
-      fontWeight: "600",
+      lineHeight: 15,
       color: colors.success
     },
     heading: {
-      fontSize: 22,
-      fontWeight: "800",
+      ...typography.h1,
       color: colors.textPrimary,
-      letterSpacing: -0.4,
       marginBottom: 3
     },
     subtitle: {
-      fontSize: 13,
+      ...typography.bodySmall,
       color: colors.textSecondary,
       lineHeight: 19
     },
@@ -3644,15 +3650,17 @@ function createStyles(theme: ThemeTokens) {
       borderLeftColor: colors.border
     },
     summaryMetricValue: {
+      ...typography.body,
+      ...typography.weightExtraBold,
       ...typography.tabularNums,
-      fontSize: 14,
-      fontWeight: "800",
       color: colors.textPrimary
     },
     summaryMetricLabel: {
+      ...typography.caption,
+      ...typography.weightSemiBold,
       ...typography.tabularNums,
       fontSize: 10,
-      fontWeight: "600",
+      lineHeight: 14,
       color: colors.textMuted,
       marginTop: 2
     },
@@ -3682,9 +3690,11 @@ function createStyles(theme: ThemeTokens) {
       borderRadius: radii.pill
     },
     summaryBarCaption: {
+      ...typography.caption,
+      ...typography.weightSemiBold,
       ...typography.tabularNums,
       fontSize: 10,
-      fontWeight: "600",
+      lineHeight: 14,
       color: colors.textSecondary
     },
     ephemeralNoticeFooter: {
@@ -3694,16 +3704,20 @@ function createStyles(theme: ThemeTokens) {
       marginTop: 2
     },
     ephemeralNoticeCounts: {
+      ...typography.caption,
+      ...typography.weightSemiBold,
       ...typography.tabularNums,
       fontSize: 11,
-      fontWeight: "600",
+      lineHeight: 15,
       color: colors.textSecondary,
       marginBottom: 3
     },
     ephemeralNoticeBody: {
+      ...typography.caption,
+      ...typography.weightRegular,
       fontSize: 11,
-      color: colors.textMuted,
-      lineHeight: 15
+      lineHeight: 15,
+      color: colors.textMuted
     },
     modeToggleRow: {
       flexDirection: "row",
@@ -3729,13 +3743,13 @@ function createStyles(theme: ThemeTokens) {
       ...shadows.card
     },
     modeToggleTabText: {
-      fontSize: 12,
-      fontWeight: "600",
+      ...typography.caption,
+      ...typography.weightSemiBold,
       color: colors.textSecondary
     },
     modeToggleTabTextActive: {
-      color: colors.accent,
-      fontWeight: "700"
+      ...typography.weightBold,
+      color: colors.accent
     },
     celebrationCard: {
       backgroundColor: colors.surface,
@@ -3764,12 +3778,15 @@ function createStyles(theme: ThemeTokens) {
       flex: 1
     },
     celebrationTitle: {
+      ...typography.h2,
+      ...typography.weightExtraBold,
       fontSize: 16,
-      fontWeight: "800",
       color: colors.textPrimary
     },
     celebrationSubtitle: {
-      fontSize: 12,
+      ...typography.caption,
+      ...typography.weightRegular,
+      ...typography.tabularNums,
       color: colors.textSecondary,
       marginTop: 2
     },
@@ -3780,14 +3797,14 @@ function createStyles(theme: ThemeTokens) {
       marginBottom: 12
     },
     proofSummaryLabel: {
+      ...typography.label,
       fontSize: 10,
-      fontWeight: "700",
       color: colors.textMuted,
       marginBottom: 2
     },
     proofHashMono: {
+      ...typography.monoMedium,
       fontSize: 11,
-      fontFamily: "monospace",
       color: colors.textPrimary
     },
     celebrationActionsRow: {
@@ -3795,37 +3812,20 @@ function createStyles(theme: ThemeTokens) {
       gap: 8
     },
     l2MintButton: {
-      flex: 1,
-      minHeight: 44,
-      backgroundColor: colors.accent,
-      paddingVertical: 11,
-      borderRadius: radii.md,
-      alignItems: "center",
-      justifyContent: "center"
+      ...buttons.secondaryTonal.container,
+      flex: 1
     },
     l2MintButtonText: {
-      fontSize: 12,
-      fontWeight: "700",
-      color: colors.accentText
+      ...buttons.secondaryTonal.label
     },
     inspectProofButton: {
-      minHeight: 44,
-      paddingHorizontal: 14,
-      paddingVertical: 11,
-      borderRadius: radii.md,
-      borderWidth: 1,
-      borderColor: colors.borderStrong,
-      backgroundColor: colors.surface,
-      alignItems: "center",
-      justifyContent: "center"
+      ...buttons.secondaryOutlined.container
     },
     inspectProofButtonFull: {
       flex: 1
     },
     inspectProofButtonText: {
-      fontSize: 12,
-      fontWeight: "700",
-      color: colors.textPrimary
+      ...buttons.secondaryOutlined.label
     },
     l2ReceiptBox: {
       marginTop: 12,
@@ -3834,25 +3834,26 @@ function createStyles(theme: ThemeTokens) {
       borderTopColor: colors.border
     },
     l2ReceiptTitle: {
-      fontSize: 12,
-      fontWeight: "700",
+      ...typography.caption,
+      ...typography.weightBold,
       color: colors.success
     },
     l2ReceiptMeta: {
+      ...typography.mono,
       fontSize: 11,
-      fontFamily: "monospace",
       color: colors.textSecondary,
       marginTop: 2
     },
     l2ExplorerLinkBtn: {
+      ...buttons.tertiary.container,
       marginTop: 6,
+      minHeight: 32,
       paddingVertical: 6,
+      paddingHorizontal: 4,
       alignSelf: "flex-start"
     },
     l2ExplorerLink: {
-      fontSize: 12,
-      fontWeight: "700",
-      color: colors.accent,
+      ...buttons.tertiary.label,
       textDecorationLine: "underline"
     },
     trackCard: {
@@ -3875,21 +3876,20 @@ function createStyles(theme: ThemeTokens) {
       flex: 1
     },
     trackTag: {
+      ...typography.label,
       fontSize: 10,
-      fontWeight: "700",
       color: colors.textMuted,
-      letterSpacing: 0.6,
       marginBottom: 2
     },
     trackTitle: {
+      ...typography.h2,
       fontSize: 16,
-      fontWeight: "700",
       color: colors.textPrimary
     },
     headerReadoutText: {
+      ...typography.caption,
+      ...typography.weightBold,
       ...typography.tabularNums,
-      fontSize: 12,
-      fontWeight: "700",
       color: colors.textSecondary,
       textAlign: "right"
     },
@@ -3902,17 +3902,12 @@ function createStyles(theme: ThemeTokens) {
       gap: 8
     },
     markAllBtn: {
-      backgroundColor: colors.accentSoft,
-      borderRadius: radii.sm,
-      paddingHorizontal: 10,
-      paddingVertical: 6,
+      ...buttons.tertiary.container,
       minHeight: 32,
-      justifyContent: "center"
+      paddingVertical: 6
     },
     markAllBtnText: {
-      fontSize: 11,
-      fontWeight: "700",
-      color: colors.accent
+      ...buttons.tertiary.label
     },
     progressBarBg: {
       height: 8,
@@ -3944,20 +3939,23 @@ function createStyles(theme: ThemeTokens) {
       borderLeftColor: colors.border
     },
     macroCellLabel: {
+      ...typography.caption,
+      ...typography.weightSemiBold,
+      ...typography.tabularNums,
       fontSize: 10,
-      fontWeight: "600",
+      lineHeight: 14,
       color: colors.textMuted,
       marginBottom: 2
     },
     macroCellValue: {
+      ...typography.caption,
+      ...typography.weightBold,
       ...typography.tabularNums,
-      fontSize: 12,
-      fontWeight: "700",
       color: colors.textPrimary
     },
     sectionSubLabel: {
-      fontSize: 12,
-      fontWeight: "600",
+      ...typography.caption,
+      ...typography.weightSemiBold,
       color: colors.textSecondary,
       marginBottom: 8
     },
@@ -3984,13 +3982,13 @@ function createStyles(theme: ThemeTokens) {
       borderColor: colors.accent
     },
     presetChipText: {
-      fontSize: 12,
-      color: colors.textSecondary,
-      fontWeight: "600"
+      ...typography.caption,
+      ...typography.weightSemiBold,
+      color: colors.textSecondary
     },
     presetChipTextActive: {
-      color: colors.accent,
-      fontWeight: "700"
+      ...typography.weightBold,
+      color: colors.accent
     },
     gramControlRow: {
       flexDirection: "row",
@@ -4020,16 +4018,19 @@ function createStyles(theme: ThemeTokens) {
       borderColor: colors.accent
     },
     gramQuickBtnText: {
+      ...typography.caption,
+      ...typography.weightSemiBold,
       ...typography.tabularNums,
       fontSize: 11,
-      fontWeight: "600",
       color: colors.textSecondary
     },
     gramQuickBtnTextActive: {
-      color: colors.accentText,
-      fontWeight: "700"
+      ...typography.weightBold,
+      color: colors.accentText
     },
     gramInput: {
+      ...typography.bodySmall,
+      ...typography.weightBold,
       ...typography.tabularNums,
       width: 72,
       minHeight: 40,
@@ -4040,8 +4041,6 @@ function createStyles(theme: ThemeTokens) {
       paddingHorizontal: 10,
       paddingVertical: 6,
       color: colors.textPrimary,
-      fontSize: 13,
-      fontWeight: "700",
       textAlign: "center"
     },
     portionPreviewRow: {
@@ -4058,30 +4057,24 @@ function createStyles(theme: ThemeTokens) {
       marginRight: 8
     },
     portionPreviewTitle: {
-      fontSize: 13,
-      fontWeight: "700",
+      ...typography.bodySmall,
+      ...typography.weightBold,
       color: colors.textPrimary
     },
     portionPreviewMacros: {
+      ...typography.caption,
+      ...typography.weightSemiBold,
       ...typography.tabularNums,
       fontSize: 11,
       color: colors.accent,
-      fontWeight: "600",
       marginTop: 2
     },
     logFoodBtn: {
-      backgroundColor: colors.accent,
-      minHeight: 44,
-      paddingHorizontal: 16,
-      paddingVertical: 10,
-      borderRadius: radii.md,
-      alignItems: "center",
-      justifyContent: "center"
+      ...buttons.secondaryTonal.container,
+      paddingHorizontal: 16
     },
     logFoodBtnText: {
-      fontSize: 12,
-      fontWeight: "700",
-      color: colors.accentText
+      ...buttons.secondaryTonal.label
     },
     loggedMealsList: {
       marginTop: 12,
@@ -4090,8 +4083,10 @@ function createStyles(theme: ThemeTokens) {
       borderTopColor: colors.border
     },
     loggedMealsHeader: {
+      ...typography.caption,
+      ...typography.weightBold,
+      ...typography.tabularNums,
       fontSize: 11,
-      fontWeight: "700",
       color: colors.textMuted,
       marginBottom: 6
     },
@@ -4108,29 +4103,25 @@ function createStyles(theme: ThemeTokens) {
       flex: 1
     },
     loggedMealName: {
-      fontSize: 13,
-      fontWeight: "600",
+      ...typography.bodySmall,
+      ...typography.weightSemiBold,
       color: colors.textPrimary
     },
     loggedMealMacros: {
+      ...typography.caption,
+      ...typography.weightSemiBold,
       ...typography.tabularNums,
       fontSize: 11,
-      fontWeight: "600",
       color: colors.success,
       marginTop: 1
     },
     removeFoodBtn: {
-      backgroundColor: colors.dangerSoft,
-      borderRadius: radii.sm,
-      paddingHorizontal: 10,
-      paddingVertical: 6,
+      ...buttons.tertiaryDanger.container,
       minHeight: 32,
-      justifyContent: "center"
+      paddingVertical: 6
     },
     removeFoodBtnText: {
-      fontSize: 11,
-      fontWeight: "700",
-      color: colors.danger
+      ...buttons.tertiaryDanger.label
     },
     exerciseList: {
       borderTopWidth: 1,
@@ -4171,23 +4162,25 @@ function createStyles(theme: ThemeTokens) {
       borderColor: colors.accent
     },
     checkboxMark: {
-      fontSize: 13,
-      fontWeight: "800",
+      ...typography.bodySmall,
+      ...typography.weightExtraBold,
       color: colors.accentText
     },
     exerciseInfoCol: {
       flex: 1
     },
     exerciseName: {
-      fontSize: 14,
-      fontWeight: "700",
+      ...typography.body,
+      ...typography.weightBold,
       color: colors.textPrimary
     },
     exerciseNameCompleted: {
       color: colors.success
     },
     exerciseMeta: {
-      fontSize: 12,
+      ...typography.caption,
+      ...typography.weightRegular,
+      ...typography.tabularNums,
       color: colors.textSecondary,
       marginTop: 2
     },
@@ -4217,45 +4210,35 @@ function createStyles(theme: ThemeTokens) {
       flex: 1
     },
     proofGateTitle: {
+      ...typography.h2,
+      ...typography.weightExtraBold,
       fontSize: 16,
-      fontWeight: "800",
       color: colors.textPrimary
     },
     proofGateDesc: {
-      fontSize: 12,
+      ...typography.caption,
+      ...typography.weightRegular,
       color: colors.textSecondary,
       lineHeight: 17,
       marginTop: 2
     },
     signProofPrimaryBtn: {
-      backgroundColor: colors.accent,
-      minHeight: 50,
-      paddingVertical: 14,
-      paddingHorizontal: 16,
-      borderRadius: radii.md,
-      alignItems: "center",
-      justifyContent: "center"
+      ...buttons.primary.container
     },
     signProofLockedBtn: {
-      backgroundColor: colors.successSoft,
-      borderWidth: 1,
-      borderColor: colors.success
+      ...buttons.primaryLocked.container
     },
     signProofUnavailableBtn: {
-      backgroundColor: colors.surfaceMuted,
-      borderWidth: 1,
-      borderColor: colors.borderStrong
+      ...buttons.primaryUnavailable.container
     },
     signProofPrimaryBtnText: {
-      fontSize: 14,
-      fontWeight: "800",
-      color: colors.accentText
+      ...buttons.primary.label
     },
     signProofLockedBtnText: {
-      color: colors.success
+      ...buttons.primaryLocked.label
     },
     signProofUnavailableBtnText: {
-      color: colors.textSecondary
+      ...buttons.primaryUnavailable.label
     },
     buttonDisabled: {
       opacity: 0.55
@@ -4263,9 +4246,16 @@ function createStyles(theme: ThemeTokens) {
     buttonPressed: {
       opacity: 0.78
     },
+    tertiaryPressed: {
+      backgroundColor: colors.accentSoft
+    },
+    tertiaryDangerPressed: {
+      backgroundColor: colors.dangerSoft
+    },
     statusText: {
+      ...typography.caption,
+      ...typography.weightRegular,
       marginTop: 10,
-      fontSize: 12,
       color: colors.textSecondary,
       textAlign: "center",
       lineHeight: 17
@@ -4274,15 +4264,13 @@ function createStyles(theme: ThemeTokens) {
       marginTop: 4
     },
     expressSectionTitle: {
-      fontSize: 11,
-      fontWeight: "700",
-      textTransform: "uppercase",
-      letterSpacing: 0.6,
+      ...typography.label,
       color: colors.textMuted,
       marginBottom: 3
     },
     expressSectionSub: {
-      fontSize: 12,
+      ...typography.caption,
+      ...typography.weightRegular,
       color: colors.textSecondary,
       marginBottom: 10,
       lineHeight: 17
@@ -4316,18 +4304,20 @@ function createStyles(theme: ThemeTokens) {
       marginRight: 8
     },
     expressTitle: {
-      fontSize: 13,
-      fontWeight: "700",
+      ...typography.bodySmall,
+      ...typography.weightBold,
       color: colors.textPrimary
     },
     expressSub: {
+      ...typography.caption,
+      ...typography.weightRegular,
+      ...typography.tabularNums,
       fontSize: 11,
       color: colors.textSecondary,
       marginTop: 1
     },
     expressCta: {
-      fontSize: 12,
-      fontWeight: "700"
+      ...buttons.tertiary.label
     },
     expressCtaActive: {
       color: colors.accent
@@ -4353,8 +4343,8 @@ function createStyles(theme: ThemeTokens) {
       ...shadows.modal
     },
     modalTitle: {
-      fontSize: 17,
-      fontWeight: "800",
+      ...typography.h2,
+      ...typography.weightExtraBold,
       color: colors.textPrimary,
       marginBottom: 12
     },
@@ -4365,23 +4355,16 @@ function createStyles(theme: ThemeTokens) {
       marginBottom: 14
     },
     modalCodeLine: {
+      ...typography.mono,
       fontSize: 11,
-      fontFamily: "monospace",
       color: colors.textPrimary,
       marginBottom: 4
     },
     modalCloseBtn: {
-      backgroundColor: colors.accent,
-      minHeight: 44,
-      paddingVertical: 11,
-      borderRadius: radii.md,
-      alignItems: "center",
-      justifyContent: "center"
+      ...buttons.secondaryOutlined.container
     },
     modalCloseBtnText: {
-      fontSize: 13,
-      fontWeight: "700",
-      color: colors.accentText
+      ...buttons.secondaryOutlined.label
     },
     stepStatusInline: {
       flexDirection: "row",
@@ -4403,8 +4386,9 @@ function createStyles(theme: ThemeTokens) {
       backgroundColor: colors.accent
     },
     stepStatusInlineText: {
-      fontSize: 11,
-      fontWeight: "700"
+      ...typography.caption,
+      ...typography.weightBold,
+      fontSize: 11
     },
     stepStatusTextHardware: {
       color: colors.success
@@ -4419,27 +4403,29 @@ function createStyles(theme: ThemeTokens) {
       marginBottom: 8
     },
     stepCountText: {
+      ...typography.h3,
+      ...typography.weightExtraBold,
       ...typography.tabularNums,
-      fontSize: 15,
-      fontWeight: "800",
       color: colors.textPrimary
     },
     stepPctText: {
+      ...typography.caption,
+      ...typography.weightBold,
       ...typography.tabularNums,
-      fontSize: 12,
-      fontWeight: "700",
       color: colors.accent
     },
     stepGoalMetText: {
-      fontSize: 12,
-      fontWeight: "700",
+      ...typography.caption,
+      ...typography.weightBold,
+      ...typography.tabularNums,
       color: colors.success,
       minHeight: 16,
       marginBottom: 8
     },
     stepGoalPersonalText: {
-      fontSize: 12,
-      fontWeight: "700",
+      ...typography.caption,
+      ...typography.weightBold,
+      ...typography.tabularNums,
       color: colors.accent,
       minHeight: 16,
       marginBottom: 8
@@ -4451,12 +4437,14 @@ function createStyles(theme: ThemeTokens) {
       marginBottom: 8
     },
     manualProgressNoteText: {
+      ...typography.caption,
       fontSize: 11,
-      fontWeight: "500",
       color: colors.textSecondary,
       lineHeight: 16
     },
     stepSovereigntyHint: {
+      ...typography.caption,
+      ...typography.weightRegular,
       fontSize: 11,
       color: colors.textMuted,
       minHeight: 16,
@@ -4469,6 +4457,8 @@ function createStyles(theme: ThemeTokens) {
       marginTop: 4
     },
     manualStepInput: {
+      ...typography.bodySmall,
+      ...typography.weightSemiBold,
       ...typography.tabularNums,
       flex: 1,
       minHeight: 44,
@@ -4478,23 +4468,14 @@ function createStyles(theme: ThemeTokens) {
       borderRadius: radii.md,
       paddingHorizontal: 12,
       paddingVertical: 9,
-      color: colors.textPrimary,
-      fontSize: 13,
-      fontWeight: "600"
+      color: colors.textPrimary
     },
     applyStepsBtn: {
-      backgroundColor: colors.accent,
-      minHeight: 44,
-      paddingHorizontal: 16,
-      paddingVertical: 10,
-      borderRadius: radii.md,
-      alignItems: "center",
-      justifyContent: "center"
+      ...buttons.secondaryTonal.container,
+      paddingHorizontal: 16
     },
     applyStepsBtnText: {
-      fontSize: 12,
-      fontWeight: "700",
-      color: colors.accentText
+      ...buttons.secondaryTonal.label
     },
     appliedStepRow: {
       flexDirection: "row",
@@ -4508,26 +4489,22 @@ function createStyles(theme: ThemeTokens) {
       marginTop: 4
     },
     appliedStepText: {
+      ...typography.caption,
+      ...typography.weightBold,
       ...typography.tabularNums,
       flex: 1,
-      fontSize: 12,
-      fontWeight: "700",
       color: colors.accent
     },
     reapplyStepsBtn: {
-      backgroundColor: colors.surface,
-      borderWidth: 1,
-      borderColor: colors.borderStrong,
+      ...buttons.secondaryOutlined.container,
+      minHeight: 36,
       paddingHorizontal: 12,
       paddingVertical: 6,
-      minHeight: 32,
-      justifyContent: "center",
       borderRadius: radii.sm
     },
     reapplyStepsBtnText: {
-      fontSize: 11,
-      fontWeight: "700",
-      color: colors.textPrimary
+      ...buttons.secondaryOutlined.label,
+      fontSize: 12
     },
     quickNutritionGroup: {
       marginBottom: 12
@@ -4536,29 +4513,24 @@ function createStyles(theme: ThemeTokens) {
       marginBottom: 6
     },
     quickUndoBtn: {
+      ...buttons.tertiaryDanger.container,
       alignSelf: "flex-end",
-      backgroundColor: colors.dangerSoft,
-      borderRadius: radii.sm,
-      paddingHorizontal: 10,
-      paddingVertical: 6,
       minHeight: 32,
-      justifyContent: "center"
+      paddingVertical: 6
     },
     quickUndoBtnText: {
-      ...typography.tabularNums,
-      fontSize: 11,
-      fontWeight: "700",
-      color: colors.danger
+      ...buttons.tertiaryDanger.label,
+      ...typography.tabularNums
     },
     stepErrorText: {
-      fontSize: 12,
-      fontWeight: "600",
+      ...typography.caption,
+      ...typography.weightSemiBold,
       color: colors.danger,
       marginTop: 6
     },
     portionErrorText: {
-      fontSize: 12,
-      fontWeight: "600",
+      ...typography.caption,
+      ...typography.weightSemiBold,
       color: colors.danger,
       marginTop: -6,
       marginBottom: 10
@@ -4595,9 +4567,10 @@ function createStyles(theme: ThemeTokens) {
       borderColor: colors.success
     },
     quickWorkoutRingText: {
+      ...typography.caption,
+      ...typography.weightBold,
       ...typography.tabularNums,
       fontSize: 10,
-      fontWeight: "700",
       color: colors.textSecondary
     },
     quickMealCircle: {
@@ -4615,32 +4588,32 @@ function createStyles(theme: ThemeTokens) {
       borderColor: colors.success
     },
     quickMealCircleText: {
+      ...typography.caption,
+      ...typography.weightBold,
       ...typography.tabularNums,
-      fontSize: 12,
-      fontWeight: "700",
       color: colors.accent
     },
     quickMealCircleTextLogged: {
-      fontWeight: "800",
+      ...typography.weightExtraBold,
       color: colors.success
     },
     quickActionTextCol: {
       flex: 1
     },
     quickCardTitle: {
-      fontSize: 15,
-      fontWeight: "700",
+      ...typography.h3,
       color: colors.textPrimary,
       marginBottom: 2
     },
     quickCardSub: {
+      ...typography.caption,
+      ...typography.weightRegular,
       ...typography.tabularNums,
-      fontSize: 12,
       color: colors.textSecondary
     },
     quickActionCta: {
-      fontSize: 12,
-      fontWeight: "700",
+      ...typography.caption,
+      ...typography.weightBold,
       color: colors.accent
     },
     quickActionCtaDone: {
@@ -4660,34 +4633,28 @@ function createStyles(theme: ThemeTokens) {
       flex: 1
     },
     shareToggleTitle: {
-      fontSize: 13,
-      fontWeight: "700",
+      ...typography.bodySmall,
+      ...typography.weightBold,
       color: colors.textPrimary
     },
     shareToggleSub: {
+      ...typography.caption,
+      ...typography.weightRegular,
       fontSize: 11,
       color: colors.textSecondary,
       marginTop: 2
     },
     shareProofBtn: {
+      ...buttons.secondaryTonal.container,
       marginTop: 10,
-      minHeight: 44,
       flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "center",
-      gap: 6,
-      backgroundColor: colors.accentSoft,
-      borderRadius: radii.md,
-      paddingVertical: 10,
-      paddingHorizontal: 14
+      gap: 6
     },
     shareProofBtnShared: {
       backgroundColor: colors.successSoft
     },
     shareProofBtnText: {
-      fontSize: 12,
-      fontWeight: "700",
-      color: colors.accent
+      ...buttons.secondaryTonal.label
     },
     shareProofBtnTextShared: {
       color: colors.success
@@ -4701,8 +4668,8 @@ function createStyles(theme: ThemeTokens) {
       borderColor: colors.border
     },
     externalWalletStepText: {
-      fontSize: 12,
-      fontWeight: "600",
+      ...typography.caption,
+      ...typography.weightSemiBold,
       color: colors.textPrimary,
       marginBottom: 10
     },
@@ -4711,33 +4678,22 @@ function createStyles(theme: ThemeTokens) {
       gap: 8
     },
     externalWalletOpenBtn: {
+      ...buttons.primary.container,
       flex: 1,
       minHeight: 44,
-      backgroundColor: colors.accent,
-      borderRadius: radii.md,
       paddingVertical: 10,
-      paddingHorizontal: 12,
-      alignItems: "center",
-      justifyContent: "center"
+      paddingHorizontal: 12
     },
     externalWalletOpenBtnText: {
-      fontSize: 12,
-      fontWeight: "700",
-      color: colors.accentText
+      ...buttons.primary.label,
+      fontSize: 13
     },
     externalWalletCancelBtn: {
-      minHeight: 44,
-      backgroundColor: colors.dangerSoft,
-      borderRadius: radii.md,
-      paddingVertical: 10,
-      paddingHorizontal: 14,
-      alignItems: "center",
-      justifyContent: "center"
+      ...buttons.tertiaryDanger.container,
+      paddingHorizontal: 14
     },
     externalWalletCancelBtnText: {
-      fontSize: 12,
-      fontWeight: "700",
-      color: colors.danger
+      ...buttons.tertiaryDanger.label
     }
   });
 }

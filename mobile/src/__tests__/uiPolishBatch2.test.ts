@@ -328,6 +328,7 @@ function createThemeValue(mode: "light" | "dark"): ThemeContextValue {
   return {
     mode,
     theme: mode === "dark" ? DARK_THEME : LIGHT_THEME,
+    fontsLoaded: false,
     setMode: vi.fn(),
     toggleTheme: vi.fn()
   };

@@ -144,7 +144,10 @@ vi.mock("react-native", () => ({
 import { AppIcon } from "../components/AppIcon";
 import { WalletConnectQrModal } from "../components/WalletConnectQrModal";
 import {
+  buildTypography,
   DARK_THEME,
+  FONT_FAMILIES,
+  getThemeForMode,
   LIGHT_THEME,
   THEME_MODE_STORAGE_KEY,
   ThemeContextValue,
@@ -355,5 +358,171 @@ describe("Direction B Theme System & AppIcon", () => {
 
     const afterSecondToggle = runController("light", storageAdapter);
     expect(afterSecondToggle.mode).toBe("light");
+  });
+
+  it("buildTypography(true) assigns exact 2-family font faces with fontWeight: undefined for Android safety", () => {
+    const loaded = buildTypography(true);
+
+    expect(loaded.hero.fontFamily).toBe(FONT_FAMILIES.sansExtraBold);
+    expect(loaded.h1.fontFamily).toBe(FONT_FAMILIES.sansExtraBold);
+    expect(loaded.h2.fontFamily).toBe(FONT_FAMILIES.sansBold);
+    expect(loaded.h3.fontFamily).toBe(FONT_FAMILIES.sansBold);
+    expect(loaded.body.fontFamily).toBe(FONT_FAMILIES.sansRegular);
+    expect(loaded.bodySmall.fontFamily).toBe(FONT_FAMILIES.sansRegular);
+    expect(loaded.caption.fontFamily).toBe(FONT_FAMILIES.sansMedium);
+    expect(loaded.label.fontFamily).toBe(FONT_FAMILIES.sansBold);
+    expect(loaded.mono.fontFamily).toBe(FONT_FAMILIES.monoRegular);
+    expect(loaded.monoMedium.fontFamily).toBe(FONT_FAMILIES.monoMedium);
+
+    const scaleTokens = [
+      loaded.hero,
+      loaded.h1,
+      loaded.h2,
+      loaded.h3,
+      loaded.body,
+      loaded.bodySmall,
+      loaded.caption,
+      loaded.label,
+      loaded.mono,
+      loaded.monoMedium,
+      loaded.weightRegular,
+      loaded.weightMedium,
+      loaded.weightSemiBold,
+      loaded.weightBold,
+      loaded.weightExtraBold
+    ];
+    for (const token of scaleTokens) {
+      expect(token.fontWeight).toBeUndefined();
+    }
+    expect(loaded.tabularNums.fontVariant).toEqual(["tabular-nums"]);
+  });
+
+  it("buildTypography(false) falls back to OS sans-serif and monospace with explicit fontWeight", () => {
+    const fallback = buildTypography(false);
+
+    expect(fallback.hero.fontFamily).toBeUndefined();
+    expect(fallback.hero.fontWeight).toBe("800");
+    expect(fallback.h1.fontWeight).toBe("800");
+    expect(fallback.h2.fontWeight).toBe("700");
+    expect(fallback.h3.fontWeight).toBe("700");
+    expect(fallback.body.fontWeight).toBe("400");
+    expect(fallback.bodySmall.fontWeight).toBe("400");
+    expect(fallback.caption.fontWeight).toBe("500");
+    expect(fallback.label.fontWeight).toBe("700");
+    expect(fallback.mono.fontFamily).toBe("monospace");
+    expect(fallback.mono.fontWeight).toBe("400");
+    expect(fallback.monoMedium.fontFamily).toBe("monospace");
+    expect(fallback.monoMedium.fontWeight).toBe("500");
+    expect(fallback.weightSemiBold.fontWeight).toBe("600");
+    expect(fallback.tabularNums.fontVariant).toEqual(["tabular-nums"]);
+  });
+
+  it("propagates fontsLoaded through ThemeProvider and updates typography and button labels", () => {
+    const FontProbe: React.FC = () => {
+      const { mode, fontsLoaded, theme } = useTheme();
+      return React.createElement(
+        "span",
+        undefined,
+        [
+          mode,
+          String(fontsLoaded),
+          theme.typography.h1.fontFamily ?? "os-sans",
+          String(theme.typography.h1.fontWeight ?? "none"),
+          theme.typography.mono.fontFamily ?? "os-mono",
+          theme.buttons.primary.label.fontFamily ?? "os-btn",
+          String(theme.buttons.primary.label.fontWeight ?? "none"),
+          theme.buttons.secondaryTonal.label.fontFamily ?? "os-sec"
+        ].join("|")
+      );
+    };
+
+    const standalone = renderToStaticMarkup(React.createElement(FontProbe));
+    expect(standalone).toContain("light|false|os-sans|800|monospace|os-btn|700|os-sec");
+
+    const loadedLight = renderToStaticMarkup(
+      React.createElement(
+        ThemeProvider,
+        { initialMode: "light", storageAdapter: null, fontsLoaded: true },
+        React.createElement(FontProbe)
+      )
+    );
+    expect(loadedLight).toContain(
+      "light|true|PlusJakartaSans_800ExtraBold|none|JetBrainsMono_400Regular|PlusJakartaSans_700Bold|none|PlusJakartaSans_600SemiBold"
+    );
+
+    const loadedDark = renderToStaticMarkup(
+      React.createElement(
+        ThemeProvider,
+        { initialMode: "dark", storageAdapter: null, fontsLoaded: true },
+        React.createElement(FontProbe)
+      )
+    );
+    expect(loadedDark).toContain(
+      "dark|true|PlusJakartaSans_800ExtraBold|none|JetBrainsMono_400Regular|PlusJakartaSans_700Bold|none|PlusJakartaSans_600SemiBold"
+    );
+  });
+
+  it("resolves all 3-tier button presets cleanly across Light and Dark themes", () => {
+    for (const mode of ["light", "dark"] as const) {
+      for (const fontsLoaded of [false, true]) {
+        const theme = getThemeForMode(mode, fontsLoaded);
+        const { buttons, colors, radii } = theme;
+
+        // Tier 1 — Primary
+        expect(buttons.primary.container.backgroundColor).toBe(colors.accent);
+        expect(buttons.primary.container.borderRadius).toBe(radii.md);
+        expect(buttons.primary.container.minHeight).toBe(48);
+        expect(buttons.primary.label.color).toBe(colors.accentText);
+        expect(buttons.primary.label.fontSize).toBe(14);
+
+        expect(buttons.primaryLocked.container.backgroundColor).toBe(colors.successSoft);
+        expect(buttons.primaryLocked.container.borderWidth).toBe(1);
+        expect(buttons.primaryLocked.container.borderColor).toBe(colors.success);
+        expect(buttons.primaryLocked.label.color).toBe(colors.success);
+
+        expect(buttons.primaryUnavailable.container.backgroundColor).toBe(colors.surfaceMuted);
+        expect(buttons.primaryUnavailable.container.borderWidth).toBe(1);
+        expect(buttons.primaryUnavailable.container.borderColor).toBe(colors.borderStrong);
+        expect(buttons.primaryUnavailable.label.color).toBe(colors.textMuted);
+
+        // Tier 2 — Secondary
+        expect(buttons.secondaryTonal.container.backgroundColor).toBe(colors.accentSoft);
+        expect(buttons.secondaryTonal.container.borderRadius).toBe(radii.md);
+        expect(buttons.secondaryTonal.container.minHeight).toBe(44);
+        expect(buttons.secondaryTonal.label.color).toBe(colors.accent);
+        expect(buttons.secondaryTonal.label.fontSize).toBe(13);
+
+        expect(buttons.secondaryOutlined.container.backgroundColor).toBe(colors.surface);
+        expect(buttons.secondaryOutlined.container.borderWidth).toBe(1.5);
+        expect(buttons.secondaryOutlined.container.borderColor).toBe(colors.borderStrong);
+        expect(buttons.secondaryOutlined.container.minHeight).toBe(44);
+        expect(buttons.secondaryOutlined.label.color).toBe(colors.textPrimary);
+
+        // Tier 3 — Tertiary
+        expect(buttons.tertiary.container.backgroundColor).toBe("transparent");
+        expect(buttons.tertiary.container.borderRadius).toBe(radii.sm);
+        expect(buttons.tertiary.container.minHeight).toBe(44);
+        expect(buttons.tertiary.label.color).toBe(colors.accent);
+        expect(buttons.tertiary.label.fontSize).toBe(12);
+
+        expect(buttons.tertiaryDanger.container.backgroundColor).toBe("transparent");
+        expect(buttons.tertiaryDanger.container.borderRadius).toBe(radii.sm);
+        expect(buttons.tertiaryDanger.label.color).toBe(colors.danger);
+        expect(buttons.tertiaryDanger.label.fontSize).toBe(12);
+
+        if (fontsLoaded) {
+          expect(buttons.primary.label.fontFamily).toBe(FONT_FAMILIES.sansBold);
+          expect(buttons.primary.label.fontWeight).toBeUndefined();
+          expect(buttons.secondaryTonal.label.fontFamily).toBe(FONT_FAMILIES.sansSemiBold);
+          expect(buttons.secondaryTonal.label.fontWeight).toBeUndefined();
+          expect(buttons.tertiary.label.fontFamily).toBe(FONT_FAMILIES.sansSemiBold);
+          expect(buttons.tertiary.label.fontWeight).toBeUndefined();
+        } else {
+          expect(buttons.primary.label.fontWeight).toBe("700");
+          expect(buttons.secondaryTonal.label.fontWeight).toBe("600");
+          expect(buttons.tertiary.label.fontWeight).toBe("600");
+        }
+      }
+    }
   });
 });

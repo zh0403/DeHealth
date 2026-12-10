@@ -169,7 +169,8 @@ import {
   importPersistentWallet
 } from "./src/storage/walletStorage";
 import {
-  ThemeContext,
+  FONT_FAMILIES,
+  ThemeProvider,
   ThemeTokens,
   useTheme,
   useThemeController
@@ -1542,8 +1543,128 @@ export const VaultBootGate: React.FC<VaultBootGateProps> = ({
   );
 };
 
+function isVitestRuntime(): boolean {
+  try {
+    return (
+      typeof process !== "undefined" &&
+      typeof process.env === "object" &&
+      process.env !== null &&
+      Boolean(process.env.VITEST)
+    );
+  } catch {
+    return false;
+  }
+}
+
+type ExpoFontLoadAsyncFn = (
+  fontMap: Readonly<Record<string, unknown>>
+) => Promise<void>;
+
+function extractExpoFontLoadAsync(
+  candidate: unknown,
+  depth: number = 0
+): ExpoFontLoadAsyncFn | null {
+  if (depth > 3 || candidate === null || candidate === undefined) {
+    return null;
+  }
+  if (typeof candidate === "object") {
+    const record = candidate as Record<string, unknown>;
+    if (typeof record.loadAsync === "function") {
+      return record.loadAsync as ExpoFontLoadAsyncFn;
+    }
+    if (record.default !== undefined && record.default !== candidate) {
+      return extractExpoFontLoadAsync(record.default, depth + 1);
+    }
+  }
+  return null;
+}
+
+function extractFontFaceAsset(
+  candidate: unknown,
+  exportName: string
+): unknown {
+  if (typeof candidate !== "object" || candidate === null) {
+    return undefined;
+  }
+  const record = candidate as Record<string, unknown>;
+  if (record[exportName] !== undefined) {
+    return record[exportName];
+  }
+  if (typeof record.default === "object" && record.default !== null) {
+    return (record.default as Record<string, unknown>)[exportName];
+  }
+  return undefined;
+}
+
+async function loadDeHealthFonts(): Promise<boolean> {
+  if (isVitestRuntime() || typeof require !== "function") {
+    return false;
+  }
+  try {
+    const expoFontModule: unknown = require("expo-font") as unknown;
+    const loadAsync = extractExpoFontLoadAsync(expoFontModule);
+    if (!loadAsync) {
+      return false;
+    }
+    const fontMap: Record<string, unknown> = {
+      [FONT_FAMILIES.sansRegular]: extractFontFaceAsset(
+        require("@expo-google-fonts/plus-jakarta-sans/400Regular") as unknown,
+        FONT_FAMILIES.sansRegular
+      ),
+      [FONT_FAMILIES.sansMedium]: extractFontFaceAsset(
+        require("@expo-google-fonts/plus-jakarta-sans/500Medium") as unknown,
+        FONT_FAMILIES.sansMedium
+      ),
+      [FONT_FAMILIES.sansSemiBold]: extractFontFaceAsset(
+        require("@expo-google-fonts/plus-jakarta-sans/600SemiBold") as unknown,
+        FONT_FAMILIES.sansSemiBold
+      ),
+      [FONT_FAMILIES.sansBold]: extractFontFaceAsset(
+        require("@expo-google-fonts/plus-jakarta-sans/700Bold") as unknown,
+        FONT_FAMILIES.sansBold
+      ),
+      [FONT_FAMILIES.sansExtraBold]: extractFontFaceAsset(
+        require("@expo-google-fonts/plus-jakarta-sans/800ExtraBold") as unknown,
+        FONT_FAMILIES.sansExtraBold
+      ),
+      [FONT_FAMILIES.monoRegular]: extractFontFaceAsset(
+        require("@expo-google-fonts/jetbrains-mono/400Regular") as unknown,
+        FONT_FAMILIES.monoRegular
+      ),
+      [FONT_FAMILIES.monoMedium]: extractFontFaceAsset(
+        require("@expo-google-fonts/jetbrains-mono/500Medium") as unknown,
+        FONT_FAMILIES.monoMedium
+      )
+    };
+    const hasAllFaces = Object.values(fontMap).every(
+      (asset) => asset !== undefined && asset !== null
+    );
+    if (!hasAllFaces) {
+      return false;
+    }
+    await loadAsync(fontMap);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export default function App(): React.ReactElement {
-  const themeController = useThemeController();
+  const [fontsLoaded, setFontsLoaded] = useState<boolean>(false);
+
+  useEffect(() => {
+    let active = true;
+    void loadDeHealthFonts().then((loaded) => {
+      if (active && loaded) {
+        setFontsLoaded(true);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const themeController = useThemeController("light", undefined, fontsLoaded);
   const { theme } = themeController;
   const styles = useMemo(() => createStyles(theme), [theme]);
   const [activeTab, setActiveTab] = useState<ActiveTab>("checkin");
@@ -3203,7 +3324,7 @@ export default function App(): React.ReactElement {
 
   if (!wallet || initError !== null) {
     return (
-      <ThemeContext.Provider value={themeController}>
+      <ThemeProvider fontsLoaded={fontsLoaded} value={themeController}>
         <SafeAreaView
           onLayout={handleRootViewportLayout}
           style={[
@@ -3226,7 +3347,7 @@ export default function App(): React.ReactElement {
             }}
           />
         </SafeAreaView>
-      </ThemeContext.Provider>
+      </ThemeProvider>
     );
   }
 
@@ -3250,7 +3371,7 @@ export default function App(): React.ReactElement {
   };
 
   return (
-    <ThemeContext.Provider value={themeController}>
+    <ThemeProvider fontsLoaded={fontsLoaded} value={themeController}>
       <View style={styles.fullScreenRoot}>
         <SafeAreaView
           onLayout={handleRootViewportLayout}
@@ -3530,18 +3651,18 @@ export default function App(): React.ReactElement {
         </View>
         </SafeAreaView>
 
-        {/* Post-Login Guided Spotlight Coach-Mark Tour (mounted at outermost full-screen root for edge-to-edge coverage) */}
-        {routeMode === "app" ? (
-          <AppWalkthroughModal
-            visible={isWalkthroughVisible}
-            onComplete={handleCompleteWalkthrough}
-            activeTab={activeTab}
-            onRequestTabChange={setActiveTab}
-            targetRegistry={spotlightRegistry}
-          />
-        ) : null}
+      {/* Post-Login Guided Spotlight Coach-Mark Tour (mounted at outermost full-screen root for edge-to-edge coverage) */}
+      {routeMode === "app" ? (
+        <AppWalkthroughModal
+          visible={isWalkthroughVisible}
+          onComplete={handleCompleteWalkthrough}
+          activeTab={activeTab}
+          onRequestTabChange={setActiveTab}
+          targetRegistry={spotlightRegistry}
+        />
+      ) : null}
       </View>
-    </ThemeContext.Provider>
+    </ThemeProvider>
   );
 }
 

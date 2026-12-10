@@ -11,6 +11,7 @@ export interface ThemeStorageAdapter {
 export interface ThemeContextValue {
   readonly mode: ThemeMode;
   readonly theme: ThemeTokens;
+  readonly fontsLoaded: boolean;
   readonly setMode: (nextMode: ThemeMode) => void;
   readonly toggleTheme: () => void;
 }
@@ -99,6 +100,7 @@ function parseStoredThemeMode(raw: string | null | undefined): ThemeMode | null 
 const DEFAULT_THEME_CONTEXT_VALUE: ThemeContextValue = {
   mode: "light",
   theme: LIGHT_THEME,
+  fontsLoaded: false,
   setMode: () => undefined,
   toggleTheme: () => undefined
 };
@@ -109,7 +111,8 @@ export const ThemeContext = createContext<ThemeContextValue>(
 
 export function useThemeController(
   initialMode: ThemeMode = "light",
-  storageAdapter?: ThemeStorageAdapter | null
+  storageAdapter?: ThemeStorageAdapter | null,
+  fontsLoaded: boolean = false
 ): ThemeContextValue {
   const [mode, setModeState] = useState<ThemeMode>(initialMode);
   const modeRef = useRef<ThemeMode>(mode);
@@ -184,27 +187,40 @@ export function useThemeController(
   return useMemo<ThemeContextValue>(
     () => ({
       mode,
-      theme: getThemeForMode(mode),
+      theme: getThemeForMode(mode, fontsLoaded),
+      fontsLoaded,
       setMode,
       toggleTheme
     }),
-    [mode, setMode, toggleTheme]
+    [mode, fontsLoaded, setMode, toggleTheme]
   );
 }
 
 export interface ThemeProviderProps {
   readonly initialMode?: ThemeMode;
   readonly storageAdapter?: ThemeStorageAdapter | null;
+  readonly fontsLoaded?: boolean;
+  readonly value?: ThemeContextValue;
   readonly children?: React.ReactNode;
 }
 
 export function ThemeProvider({
   initialMode = "light",
   storageAdapter,
+  fontsLoaded = false,
+  value,
   children
 }: ThemeProviderProps): React.ReactElement {
-  const value = useThemeController(initialMode, storageAdapter);
-  return React.createElement(ThemeContext.Provider, { value }, children);
+  const internalValue = useThemeController(
+    initialMode,
+    value ? null : storageAdapter,
+    fontsLoaded
+  );
+  return React.createElement(
+    ThemeContext.Provider,
+    { value: value ?? internalValue },
+    children
+  );
 }
 
 /**
