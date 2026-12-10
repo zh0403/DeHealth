@@ -95,24 +95,76 @@ DeHealth verifies daily workouts, step goals, and micro-habits on-device and min
 
 ## Quick Start
 
-### Prerequisites
+### Prerequisites (Windows & macOS)
 
-- **Node.js `>=20.0.0`** and **npm**
-- **Expo Go (SDK 51)** on iOS or Android for physical-device testing (optional for web or test-suite runs)
+- **Node.js (LTS v20+ recommended; `>=20.0.0` required)** and **npm**
+- **Git**
+- **Expo Go (SDK 51)** on Android or iOS for physical-device testing (optional for web or test-suite runs)
 
-> **Windows Note:** Run `git config core.autocrlf input` before checking out the repository so SQL migration LF line-ending checks succeed cleanly on Windows.
+> **Windows Setup Note:** Use **Git Bash** or **PowerShell 7+** (Windows PowerShell 5.1 does not support `&&` command chaining). Before cloning, configure Git to preserve LF line endings so LF-sensitive SQL migration checks succeed cleanly:
+>
+> ```bash
+> git config --global core.autocrlf input
+> ```
 
-### 1. Install Dependencies
+> **macOS Setup Note (Apple Silicon & Intel):** Run `xcode-select --install` if native modules need to compile. Clone directly onto internal macOS storage rather than running a Windows-copied folder off an external NTFS/exFAT drive, which can cause POSIX file-mode drift and incompatible Windows `node_modules`.
+
+### 1. Clone & Line Endings
 
 ```bash
 git clone <repository-url>
 cd DeHealth
+```
+
+If you already cloned the repository on Windows with CRLF line endings, normalize the SQL migration file in place:
+
+**Git Bash:**
+```bash
+git config --local core.autocrlf input
+rm supabase/migrations/001_initial_schema.sql
+git checkout -- supabase/migrations/001_initial_schema.sql
+```
+
+**Windows PowerShell:**
+```powershell
+git config --local core.autocrlf input
+Remove-Item supabase\migrations\001_initial_schema.sql
+git checkout -- supabase/migrations/001_initial_schema.sql
+```
+
+### 2. Install Dependencies
+
+```bash
 npm ci
 ```
 
-### 2. Configure Environment Variables
+**npm 12+ `allowScripts` Note:** Newer npm versions (npm 12+) may skip install scripts for `esbuild`, `fsevents`, `keccak`, and `secp256k1` by default. Do **not** run `npm install-scripts approve`, as it mutates tracked `package.json`. Instead, use one of these clean user-level workarounds:
 
-Local unit tests, builds, and offline prototype sessions run without live credentials. To enable live Arbitrum Sepolia claims, WalletConnect, or Supabase cloud sync, copy the templates and populate your own testnet/project values (never commit `.env` files or real private keys):
+- **Quick `esbuild` binary check:**
+  ```bash
+  node node_modules/esbuild/install.js
+  ```
+- **User-level npm allow-list (recommended on npm 12+):**
+  ```bash
+  npm config set allow-scripts=esbuild,fsevents,keccak,secp256k1 --location=user
+  npm ci
+  ```
+
+### 3. Configure Environment Variables
+
+Local unit tests, builds, and offline prototype sessions run without live credentials. To enable live Arbitrum Sepolia claims, WalletConnect, or Supabase cloud sync, copy the checked-in templates and populate your own testnet/project values (never commit `.env` files or real private keys):
+
+**macOS / Git Bash:**
+```bash
+cp mobile/.env.example mobile/.env
+cp .env.example .env            # or: cp .env.example contracts/.env
+```
+
+**Windows PowerShell:**
+```powershell
+Copy-Item mobile\.env.example mobile\.env
+Copy-Item .env.example .env     # or: Copy-Item .env.example contracts\.env
+```
 
 - **Mobile / Web Client (`mobile/.env` from [`mobile/.env.example`](mobile/.env.example)):**
   - `EXPO_PUBLIC_SUPABASE_URL` — Supabase project URL
@@ -126,16 +178,56 @@ Local unit tests, builds, and offline prototype sessions run without live creden
   - `ARBITRUM_SEPOLIA_RPC_URL` — Arbitrum Sepolia JSON-RPC endpoint
   - `DEPLOYER_PRIVATE_KEY` — Testnet-only deployer key funded with Arbitrum Sepolia ETH
 
-### 3. Launch the Mobile / Web Client
+### 4. Initial Build Order (Critical on Fresh Clone)
 
+On a fresh checkout, run **`npm run build` first** before linting so Hardhat generates the gitignored `contracts/typechain-types/` directory and `mobile/dist/` emits cleanly. Then run the full verification gate:
+
+**macOS / Git Bash / PowerShell 7+:**
 ```bash
-cd mobile
-npx expo start -c
+npm run build
+npm run lint && npm run typecheck:tests && npm run build && npm test
 ```
 
-Scan the QR code with **Expo Go (SDK 51)**, or use `npx expo start --web` to launch in a browser (and `npx expo start --tunnel --clear` when testing on a device outside your local LAN).
+**Windows PowerShell 5.1 (run line-by-line, since `&&` is unsupported):**
+```powershell
+npm run build
+npm run lint
+npm run typecheck:tests
+npm run build
+npm test
+```
 
-### 4. Smart Contracts & Supabase Migrations
+### 5. Running the Mobile App (Expo Go — LAN vs. Tunnel)
+
+- **Standard LAN Mode (Recommended on private/home Wi-Fi):**
+  ```bash
+  cd mobile
+  npx expo start -c
+  ```
+  Scan the QR code with **Expo Go (SDK 51)**, or run `npx expo start --web` to launch in a browser. On Windows, allow Node.js / port `8081` through Windows Defender Firewall on private networks if your phone cannot reach the Metro bundler.
+
+- **Tunnel Mode (Campus / Restricted Wi-Fi with AP Isolation):**
+  ```bash
+  cd mobile
+  npx expo start --tunnel -c
+  ```
+
+- **Fixing the `@expo/ngrok@^4.1.0` Resolution Loop (without modifying `package.json`):**
+  If Expo repeatedly prompts `Please install @expo/ngrok@^4.1.0` even when it is installed globally, point Node to the global module root or install locally without saving to tracked manifests:
+  - **macOS / Git Bash** (run inside `mobile/`; optionally add `export NODE_PATH="$(npm root -g)"` to `~/.zshrc` for permanent setup):
+    ```bash
+    NODE_PATH="$(npm root -g)" npx expo start --tunnel -c
+    ```
+  - **Windows PowerShell** (run inside `mobile/`):
+    ```powershell
+    $env:NODE_PATH = (npm root -g); npx expo start --tunnel -c
+    ```
+  - **Universal fallback (run from repo root, keeps Git clean):**
+    ```bash
+    npm install --no-save --no-package-lock @expo/ngrok@^4.1.0
+    ```
+
+### 6. Smart Contracts & Supabase Migrations
 
 - **Contracts:** Compile artifacts with `npm run build:contracts`. Use [`contracts/scripts/deploy.ts`](contracts/scripts/deploy.ts) with Hardhat to deploy `DeHealthToken` and `DeHealthRewardGate` to Arbitrum Sepolia, then copy the deployed addresses into `mobile/.env`.
 - **Supabase:** Apply all 8 SQL migrations in `supabase/migrations/` in numeric order (`001_initial_schema.sql` through `008_harden_google_embedded_vault_rls.sql`) to your Supabase PostgreSQL instance.
@@ -144,11 +236,13 @@ Scan the QR code with **Expo Go (SDK 51)**, or use `npx expo start --web` to lau
 
 ## Verification & Test Suite
 
-Run the full workspace verification gate from the repository root:
+Run the full workspace verification gate from the repository root (on a fresh clone, run `npm run build` once first to generate `contracts/typechain-types/`):
 
 ```bash
 npm run lint && npm run typecheck:tests && npm run build && npm test
 ```
+
+*(On Windows PowerShell 5.1, execute each `npm run` command on its own line.)*
 
 `npm run build` builds `@dehealth/shared`, `@dehealth/contracts`, and `@dehealth/mobile` in sequence and emits `mobile/dist/` cleanly on fresh checkouts.
 
@@ -170,6 +264,18 @@ npm run typecheck:tests      # TypeScript check across shared and mobile test su
 npm run build                # Build shared -> contracts -> mobile (emits mobile/dist/)
 npm run test:unit            # Run shared + mobile Vitest suites
 ```
+
+---
+
+## Troubleshooting
+
+| Symptom | OS | Fix |
+|---|---|---|
+| `Cannot find module '../typechain-types'` (`TS2307`/`TS2339`) on `npm run lint` | All OS | Run `npm run build` first on a fresh clone so Hardhat generates `contracts/typechain-types/` before linting. |
+| `T1-F8-03` SQL migration assertion failure (`\r\n` vs `\n`) | Windows | Run `git config --local core.autocrlf input`, delete `supabase/migrations/001_initial_schema.sql`, and restore it with `git checkout -- supabase/migrations/001_initial_schema.sql`. |
+| `npm warn install-scripts` blocked `esbuild`/`fsevents`/`keccak`/`secp256k1` | npm 12+ (All OS) | Run `npm config set allow-scripts=esbuild,fsevents,keccak,secp256k1 --location=user` then `npm ci` (or `node node_modules/esbuild/install.js`). Do not edit `package.json`. |
+| `CommandError: Please install @expo/ngrok@^4.1.0` loop on `--tunnel` | macOS / Windows | Use LAN mode (`npx expo start -c`), pass `NODE_PATH="$(npm root -g)"` (macOS/Git Bash) or `$env:NODE_PATH = (npm root -g)` (PowerShell), or install from repo root with `npm install --no-save --no-package-lock @expo/ngrok@^4.1.0`. |
+| Expo Go cannot connect over LAN | Windows / Campus Wi-Fi | Allow Node.js / port `8081` through Windows Defender Firewall on private networks, or switch to `--tunnel` mode (`npx expo start --tunnel -c`). |
 
 ---
 
