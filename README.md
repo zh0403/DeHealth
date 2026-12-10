@@ -1,188 +1,148 @@
 # DeHealth
 
-**Decentralized Proof-of-Workout Protocol with Client-Side Cryptographic Data Sovereignty and Layer-2 (`$DHT`) Micro-Incentives.**
+**Proof of Workout — A Local-First, Zero-Egress DePIN Health-Tech Mobile Prototype on Arbitrum Sepolia.**
 
-DeHealth is a privacy-preserving fitness incentive protocol. Users prove daily physical activity through client-side cryptographic attestations and earn on-chain `$DHT` utility tokens — **without ever transmitting raw biometric data, weights, meals, calorie logs, or step counts to any server or chain**. Telemetry is canonicalized and hashed locally with Keccak-256, signed with an EIP-712 typed-data signature, and verified on an Arbitrum Sepolia reward gate (`DeHealthRewardGate`) that mints a fixed streak reward. The cloud layer (`Supabase`) persists only anonymized, non-reversible proof hashes, pseudonyms, and single-cheer interactions.
+DeHealth verifies daily workouts, step goals, and micro-habits on-device and mints Layer-2 `$DHT` utility tokens on Arbitrum Sepolia (`chainId: 421614`) — **without ever transmitting raw biometric data, weight logs, meals, calories, or step counts to any server or blockchain**. Activity telemetry is canonicalized and hashed locally with Keccak-256, signed using EIP-712 typed data, and verified on-chain by [`DeHealthRewardGate`](contracts/contracts/DeHealthRewardGate.sol) to mint a fixed streak reward.
 
----
-
-## Key Architectural Invariants
-
-| Invariant | Description |
-|---|---|
-| **Zero-Egress Data Sovereignty** | Outbound payloads are validated with `assertZeroRawBiometrics` and strict Zod schemas. Raw biometrics, weight logs, meal entries, and step counts never leave the device. |
-| **Hardware-Backed Local Vault** | Sensitive state (embedded wallet key, AES-GCM / Keccak-CTR + HMAC-SHA256 vault secret, 14-day adaptive cycles, weight history, governance config) is encrypted on-device and keyed via `expo-secure-store`. |
-| **Ephemeral Daily Log Buffer** | Daily food, exercise, and step logs accumulate strictly in encrypted local storage (`DailyEphemeralLogBuffer`) and purge automatically upon daily proof signing or next-day rollover. |
-| **EIP-712 Structured Signing** | `WorkoutProof` attestations are bound to the `DeHealthProtocol` v`1` domain on Arbitrum Sepolia (`chainId: 421614`) and the deployed `verifyingContract`, preventing cross-chain or cross-contract signature reuse. |
-| **Dual Replay Defense** | `DeHealthRewardGate` rejects replays on **both** the EIP-712 digest **and** the underlying `telemetryHash`, while enforcing strictly monotonic per-user nonces and deadlines. |
-| **Zero-Raw-Telemetry Cloud Schema** | Supabase stores only `anonymized_feed` (`pseudonym`, `proof_hash`, `streak_count`) and `peer_cheers` (enforced one cheer per user per post via `002_single_cheer_per_post.sql`) with Row Level Security (RLS). |
+> **Prototype & Testnet Notice:** DeHealth is a non-medical software prototype built for privacy-preserving fitness and habit verification. It does not provide medical advice, diagnosis, or clinical monitoring. All `$DHT` ERC-20 tokens exist exclusively on the **Arbitrum Sepolia testnet** and hold no monetary value.
 
 ---
 
-## System Architecture
+## Zero-Egress Privacy Architecture & Monorepo Layout
+
+### Privacy Boundary
+
+- **On-Device Raw Data:** Weight logs, meal entries, macro totals, workout ticks, step counts, and 14-day adaptive cycles stay strictly on-device in encrypted local storage backed by `expo-secure-store` ([`vaultKeyProvider.ts`](mobile/src/storage/vaultKeyProvider.ts), [`encryptedStorageAdapter.ts`](mobile/src/storage/encryptedStorageAdapter.ts), [`adaptiveStorage.ts`](mobile/src/storage/adaptiveStorage.ts)).
+- **Auto-Purging Daily Buffer:** Daily nutrition, workout, and step entries accumulate inside `DailyEphemeralLogBuffer` and purge automatically after daily proof signing or midnight rollover.
+- **Outbound Validation:** Every outbound payload passes `assertZeroRawBiometrics` and strict Zod schemas ([`schemas.ts`](shared/src/schemas.ts)) before leaving the device.
+- **On-Chain Commitments Only:** Arbitrum Sepolia receives only the `bytes32` Keccak-256 `telemetryHash`, streak count, monotonic per-user nonce, deadline, and EIP-712 `WorkoutProof` signature ([`eip712.ts`](shared/src/eip712.ts)). `DeHealthRewardGate` enforces dual replay protection on both the EIP-712 digest and `telemetryHash`, then mints `10 $DHT` via [`DeHealthToken`](contracts/contracts/DeHealthToken.sol).
+- **Minimal Cloud Layer:** Supabase PostgreSQL enforces Row Level Security (RLS) across all tables and stores only anonymized feed entries (`pseudonym`, `proof_hash`, `streak_count`), single-cheer records (`peer_cheers`), and client-side encrypted vault backups — never plaintext biometrics.
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────────┐
-│                   MOBILE / WEB CLIENT (React Native / Expo SDK 51)         │
+│                MOBILE / WEB CLIENT (Expo SDK 51 / React Native)            │
 │                                                                            │
-│   Two-Track Auth & Wallet Model:                                           │
-│     • Embedded Track (Google OAuth PKCE / Local) -> SecureStore Wallet     │
-│     • External Track (MetaMask / WalletConnect v2) -> EIP-1193 Signer      │
+│   Two-Track Wallet Isolation:                                              │
+│     • Embedded Vault (Google OAuth PKCE / Local) -> expo-secure-store      │
+│     • External Wallet (MetaMask / WalletConnect v2) -> EIP-1193 Signer     │
 │                                                                            │
-│   Encrypted Local Vault (expo-secure-store + AES-GCM / HMAC-SHA256):       │
-│     • Biometrics, 14-day AdaptivePlanCycle, 7-day Weight Logs              │
-│     • DailyEphemeralLogBuffer (auto-purged after proof or next-day)        │
+│   Encrypted Local Storage:                                                 │
+│     • Biometrics, 14-Day AdaptivePlanCycle, Weight Logs, Governance Config │
+│     • DailyEphemeralLogBuffer (auto-purged on proof claim or rollover)     │
 │                                                                            │
-│   On-Device Proof Pipeline:                                                │
+│   Local Proof Pipeline:                                                    │
 │     Telemetry -> Keccak-256 Hash -> EIP-712 WorkoutProof Signature         │
 └──────────────────────────────────┬─────────────────────────────────────────┘
-                                   │ bytes32 hash + signature + pseudonym only
+                                   │ bytes32 proof hash + signature + pseudonym
                                    │ (ZERO raw biometrics transmitted)
              ┌─────────────────────┴─────────────────────┐
              ▼                                           ▼
 ┌─────────────────────────────────┐       ┌──────────────────────────────────┐
-│  LAYER 2 (Arbitrum Sepolia)     │       │  STATELESS CLOUD (Supabase)      │
+│  ARBITRUM SEPOLIA (421614)      │       │  SUPABASE POSTGRESQL (RLS)       │
 │                                 │       │                                  │
 │  DeHealthRewardGate.sol         │       │  anonymized_feed                 │
 │   • EIP-712 + ECDSA.recover     │       │   • pseudonym, proof_hash        │
-│   • Dual replay + nonce guard   │       │   • streak_count                 │
-│          │                      │       │  peer_cheers                     │
-│          ▼                      │       │   • single cheer per post (FK)   │
-│  DeHealthToken.sol ($DHT)       │       │  RLS enabled on all tables       │
-│   • Gated mint (10 DHT / claim) │       │  Zero PII / zero raw telemetry   │
+│   • Dual replay & nonce guard   │       │   • streak_count                 │
+│          │                      │       │  peer_cheers (1 cheer / post)    │
+│          ▼                      │       │  encrypted vault backups         │
+│  DeHealthToken.sol ($DHT)       │       │   • client-encrypted blobs only  │
+│   • Gated mint (10 $DHT/claim)  │       │   • zero plaintext biometrics    │
 └─────────────────────────────────┘       └──────────────────────────────────┘
 ```
 
----
+### Monorepo Directory
 
-## Two-Track Authentication & Wallet Model
-
-DeHealth separates custody cleanly into two mutually exclusive wallet tracks:
-
-1. **Embedded Non-Custodial Vault (`google` / `local`):**
-   - **Google OAuth (PKCE):** Uses `expo-auth-session` / `expo-web-browser` with the `dehealth://` custom scheme redirect and single-use callback guards (`supabaseService.ts` + `authService.ts`). Upon verified sign-in (or explicit **Start Local Session**), an embedded secp256k1 wallet is provisioned and persisted in FIFO-serialized `expo-secure-store` storage (`walletStorage.ts`).
-   - Supports on-device EIP-712 signing, L2 transaction submission (with RPC `429` failover & gas pre-check), and private key reveal/import inside the Dashboard Mini Wallet.
-2. **External Wallet Track (`metamask` / `walletconnect`):**
-   - Pairs via `@walletconnect/universal-provider` v2 (`UniversalProvider`) using native deep links on iOS/Android or an interactive `WalletConnectQrModal` on web.
-   - Delegates `personal_sign`, `eth_signTypedData_v4`, and `eth_sendTransaction` directly to the connected EIP-1193 wallet without ever importing or persisting external private keys locally.
+| Workspace / Path | Purpose | Key Files |
+|---|---|---|
+| [`mobile/`](mobile/package.json) | Expo SDK 51 / React Native client (iOS, Android, Web), encrypted storage, adaptive fitness engine, wallet & L2 services, semantic theme system | [`App.tsx`](mobile/App.tsx), [`app.json`](mobile/app.json), [`mobile/.env.example`](mobile/.env.example), [`l2ContractService.ts`](mobile/src/services/l2ContractService.ts), [`tokens.ts`](mobile/src/theme/tokens.ts) |
+| [`shared/`](shared/package.json) | Shared TypeScript domain types, EIP-712 typed-data specification, strict Zod schemas, and `assertZeroRawBiometrics` guard | [`eip712.ts`](shared/src/eip712.ts), [`profile.ts`](shared/src/profile.ts), [`schemas.ts`](shared/src/schemas.ts) |
+| [`contracts/`](contracts/package.json) | Solidity `0.8.24` smart contracts, Hardhat config, Arbitrum Sepolia deployment script, unit tests, and 4-tier E2E suites | [`DeHealthToken.sol`](contracts/contracts/DeHealthToken.sol), [`DeHealthRewardGate.sol`](contracts/contracts/DeHealthRewardGate.sol), [`deploy.ts`](contracts/scripts/deploy.ts) |
+| [`supabase/migrations/`](supabase/migrations/001_initial_schema.sql) | Versioned PostgreSQL schema and RLS policies (`001` through `008`) for anonymized feed, peer cheers, and encrypted vault backups | [`001_initial_schema.sql`](supabase/migrations/001_initial_schema.sql) … [`008_harden_google_embedded_vault_rls.sql`](supabase/migrations/008_harden_google_embedded_vault_rls.sql) |
 
 ---
 
-## Adaptive Fitness & Nutrition Engine
+## Implemented Feature Highlights
 
-A deterministic, offline engine personalizes training and nutrition without network or LLM calls:
+- **Daily Check-In ([`MicroCheckInScreen.tsx`](mobile/src/screens/MicroCheckInScreen.tsx)):**
+  - Dual modes: **Quick Check (`<60s`)** for rapid daily attestation and **Detailed Log** for full tracking.
+  - Nutrition logger featuring 9 food presets, full macro breakdown (calories, protein, carbs, fats), inline portion validation, 1-tap workout and meal undo, and one-tap `Mark All` workout completion.
+  - Live hardware pedometer step tracking via `expo-sensors` with manual fallback ([`sensorService.ts`](mobile/src/services/sensorService.ts)), plus Express Micro-Habits backed by `DailyEphemeralLogBuffer`.
+- **On-Chain Proof & Wallet ([`l2ContractService.ts`](mobile/src/services/l2ContractService.ts), [`authService.ts`](mobile/src/services/authService.ts)):**
+  - Live Arbitrum Sepolia daily proof claiming with multi-RPC failover, gas balance pre-checks, and a demo-mint guard preventing duplicate minting on confirmed live claims.
+  - Proof Payload Inspector modal showing exact signed EIP-712 fields before submission, direct Arbiscan Sepolia transaction and contract links, and an optional Community Feed sharing toggle ([`AnonymizedFeedScreen.tsx`](mobile/src/screens/AnonymizedFeedScreen.tsx)).
+  - Two-track wallet isolation: non-custodial embedded vault (Google OAuth PKCE or local session with encrypted backup recovery) or external EIP-1193 wallet (`MetaMask` / `WalletConnect v2`) with zero local private key storage.
+- **Dashboard & 14-Day Adaptive Cycle ([`DashboardScreen.tsx`](mobile/src/screens/DashboardScreen.tsx), [`adaptivePlanEngine.ts`](mobile/src/services/adaptivePlanEngine.ts)):**
+  - Offline deterministic physiology math (Katch-McArdle BMR with Mifflin-St Jeor fallback, TDEE scaling, `1,200 kcal` safety floor) initialized via a 3-step onboarding wizard ([`OnboardingWizardScreen.tsx`](mobile/src/screens/OnboardingWizardScreen.tsx)).
+  - Morning weight logging with a 7-day rolling average, 7-day and 14-day consistency cadence views ([`cadenceCalendar.ts`](mobile/src/services/cadenceCalendar.ts)), 48-hour fatigue/recovery mode adaptation (30% target reduction via [`profileEngine.ts`](mobile/src/services/profileEngine.ts)), and bi-weekly calorie adjustment reviews.
+  - Reward Perks Vault, local PIN-gated Governance & Contract Inspector ([`governanceStorage.ts`](mobile/src/storage/governanceStorage.ts)), and interactive Spotlight walkthrough.
+- **Design System & Accessibility ([`ThemeContext.tsx`](mobile/src/theme/ThemeContext.tsx), [`tokens.ts`](mobile/src/theme/tokens.ts)):**
+  - Semantic Light and Dark themes using `Plus Jakarta Sans` for UI copy and `JetBrains Mono` strictly for addresses, hashes, token balances, and numerical metrics.
+  - 3-tier button hierarchy, `>=44px` minimum touch targets, and screen-reader accessibility roles and live regions across interactive controls.
 
-| Capability | Behaviour |
+---
+
+## Tech Stack
+
+| Layer | Technologies & Verified Versions |
 |---|---|
-| **Mandatory Onboarding + Plan Preview** | 3-step goal, biometrics, and schedule wizard (`OnboardingWizardScreen.tsx`) followed by `PlanPreviewModal.tsx` before entering the dashboard. |
-| **Physiology Math** | Katch-McArdle BMR (Mifflin-St Jeor fallback), activity-scaled TDEE, goal-based calorie offset, macro split, and a `1,200 kcal` safety floor. |
-| **14-Day Adaptive Plan** | Rotating upper / lower / cardio templates with per-day calorie, macro, and step targets (`adaptivePlanEngine.ts`). |
-| **48h Fatigue Scaling** | After `>48h` inactivity, unfinished exercise targets in the active plan scale down by 30% locally via `profileEngine.ts`. |
-| **Dual-Mode Check-In** | Supports **Quick Check (<60s)** and **Detailed Log** (scaled food units, exercise toggles, pedometer/manual steps) backed by `DailyEphemeralLogBuffer`. |
-| **Bi-Weekly Plan Review** | Rolling 7-entry weigh-in average and adherence drive a goal-aware calorie proposal approved or rejected in `PlanReviewModal.tsx`. |
+| **Tooling & Testing** | Node.js `>=20.0.0`, npm workspaces, TypeScript `^5.6.3` (strict mode), Vitest `^2.1.4` (`@vitest/coverage-v8` `^2.1.4`) |
+| **Mobile & Web Client** | Expo SDK 51 (`expo` `~51.0.28`), React Native `0.74.5`, React `18.2.0`, `react-native-web` `~0.19.10`, `expo-font` `~12.0.10`, `@expo-google-fonts/plus-jakarta-sans` `^0.4.2`, `@expo-google-fonts/jetbrains-mono` `^0.4.1`, `expo-secure-store` `~13.0.2`, `expo-sensors` `~13.0.9`, `expo-auth-session` `~5.5.2`, `@walletconnect/universal-provider` `^2.26.0`, `@supabase/supabase-js` `^2.46.1`, `ethers` `^6.13.4` |
+| **Shared Protocol Package** | Zod `^3.23.8`, EIP-712 `WorkoutProof` typed-data spec, zero-egress payload validators |
+| **Smart Contracts** | Solidity `0.8.24` on Arbitrum Sepolia (`421614`), Hardhat `^2.22.17`, OpenZeppelin Contracts `^5.1.0`, `ethers` `^6.13.4`, TypeChain `^8.3.2` |
+| **Cloud Backend** | Supabase PostgreSQL with Row Level Security (RLS) and 8 SQL migrations (`001`–`008`) |
 
 ---
 
-## Tech Stack & Monorepo Structure
+## Quick Start
 
-- **Languages & Tooling:** TypeScript `^5.6.3` (strict mode, zero `any`), Node.js `>=20.0.0`, npm workspaces, Vitest `^2.1.4`
-- **Smart Contracts:** Solidity `0.8.24`, Hardhat `^2.22.17`, OpenZeppelin `^5.1.0`, `ethers` `^6.13.4`
-- **Mobile / Web Client:** React Native `0.74.5`, Expo SDK `51` (`~51.0.28`), `@walletconnect/universal-provider` `^2.26.0`, `@supabase/supabase-js` `^2.46.1`
-- **Backend / Database:** Supabase PostgreSQL with Row Level Security (RLS)
+### Prerequisites
 
-```text
-dehealth-monorepo/
-├── package.json                        # Root npm workspaces + lint/typecheck/build/test gates
-├── .env.example                        # Hardhat deployment env var template
-├── shared/                             # @dehealth/shared — types, EIP-712 spec, Zod schemas
-│   └── src/
-│       ├── eip712.ts                   # EIP-712 domain, types, WorkoutProof struct
-│       ├── profile.ts                  # UserProfile, AUTH_METHODS, AdaptivePlan, feed types
-│       ├── schemas.ts                  # Strict Zod schemas & assertZeroRawBiometrics
-│       └── __tests__/
-├── contracts/                          # @dehealth/contracts — Hardhat + Solidity 0.8.24
-│   ├── contracts/
-│   │   ├── DeHealthToken.sol           # ERC-20 $DHT with owner/minter-gated minting
-│   │   └── DeHealthRewardGate.sol      # EIP-712 verifier, dual replay guard, 10 $DHT reward
-│   ├── scripts/                        # Arbitrum Sepolia deployment scripts
-│   └── test/                           # Unit, env-loading, deploy, and 4-tier E2E suites
-├── mobile/                             # @dehealth/mobile — Expo SDK 51 / React Native client
-│   ├── App.tsx                         # Root state machine, OAuth deep-link handler, navigation
-│   ├── app.json                        # Expo config (`scheme: "dehealth"`)
-│   ├── .env.example                    # Mobile EXPO_PUBLIC_* template
-│   └── src/
-│       ├── runtime/cryptoShim.ts       # React Native / Hermes WebCrypto & PRNG shims
-│       ├── services/
-│       │   ├── authService.ts          # 4-way auth, PKCE OAuth, WalletConnect v2, EIP-1193
-│       │   ├── l2ContractService.ts    # EIP-712 signing, RPC 429 failover, gas pre-check
-│       │   ├── supabaseService.ts      # PKCE Supabase client, zero-egress feed & peer cheers
-│       │   ├── cryptoService.ts        # Local Keccak-256 hashing & offline proof signing
-│       │   ├── profileEngine.ts        # 48h fatigue scaling
-│       │   ├── adaptivePlanEngine.ts   # BMR/TDEE, 14-day plans, bi-weekly review
-│       │   ├── clipboardService.ts     # Metro-safe expo-clipboard + RN Clipboard + web fallback
-│       │   └── sensorService.ts        # Pedometer step tracking + manual fallback
-│       ├── storage/
-│       │   ├── vaultKeyProvider.ts     # Metro-safe hardware keystore (expo-secure-store)
-│       │   ├── encryptedStorageAdapter.ts # AES-GCM / Keccak-CTR + HMAC-SHA256 storage
-│       │   ├── walletStorage.ts        # FIFO-queued embedded wallet key lifecycle
-│       │   ├── adaptiveStorage.ts      # Encrypted cycles, weigh-ins, DailyEphemeralLogBuffer
-│       │   └── governanceStorage.ts    # Local PIN-gated governance config
-│       ├── screens/                    # Login, OnboardingWizard, Dashboard, MicroCheckIn, AnonymizedFeed
-│       ├── components/                 # StreakFlameHeader, PlanPreviewModal, WalletConnectQrModal, ErrorNoticeModal, etc.
-│       └── __tests__/                  # 29 Vitest unit & E2E suites
-└── supabase/
-    └── migrations/
-        ├── 001_initial_schema.sql      # anonymized_feed + peer_cheers + RLS policies
-        └── 002_single_cheer_per_post.sql # Unique constraint preventing duplicate cheers
-```
+- **Node.js `>=20.0.0`** and **npm**
+- **Expo Go (SDK 51)** on iOS or Android for physical-device testing (optional for web or test-suite runs)
 
----
-
-## Local Setup & Environment Templates
+> **Windows Note:** Run `git config core.autocrlf input` before checking out the repository so SQL migration LF line-ending checks succeed cleanly on Windows.
 
 ### 1. Install Dependencies
 
 ```bash
 git clone <repository-url>
-cd code
-npm install
+cd DeHealth
+npm ci
 ```
 
-### 2. Configure Environment Files (Optional for Local Tests; Required for Live Testnet / Cloud)
+### 2. Configure Environment Variables
 
-Never commit `.env` files or real private keys.
+Local unit tests, builds, and offline prototype sessions run without live credentials. To enable live Arbitrum Sepolia claims, WalletConnect, or Supabase cloud sync, copy the templates and populate your own testnet/project values (never commit `.env` files or real private keys):
 
-- **Smart Contracts (`contracts/.env` or root `.env` — template: `.env.example`):**
-  - `ARBITRUM_SEPOLIA_RPC_URL` — JSON-RPC endpoint for Arbitrum Sepolia (`421614`)
-  - `DEPLOYER_PRIVATE_KEY` — Testnet-only deployer key used by Hardhat scripts
-- **Mobile / Web Client (`mobile/.env` — template: `mobile/.env.example`):**
+- **Mobile / Web Client (`mobile/.env` from [`mobile/.env.example`](mobile/.env.example)):**
   - `EXPO_PUBLIC_SUPABASE_URL` — Supabase project URL
-  - `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY` — Supabase publishable key (legacy `EXPO_PUBLIC_SUPABASE_ANON_KEY` also supported as fallback)
-  - `EXPO_PUBLIC_ARBITRUM_SEPOLIA_RPC_URL` — Public Arbitrum Sepolia RPC endpoint
-  - `EXPO_PUBLIC_REWARD_GATE_ADDRESS` — Deployed `DeHealthRewardGate` contract address
-  - `EXPO_PUBLIC_DHT_TOKEN_ADDRESS` — Deployed `DeHealthToken` (`$DHT`) contract address
-  - `EXPO_PUBLIC_GOVERNANCE_PIN` — Optional local governance PIN override (leave blank to prompt user on-device)
-  - `EXPO_PUBLIC_WALLETCONNECT_PROJECT_ID` — WalletConnect v2 Cloud Project ID
+  - `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY` — Supabase publishable key (`EXPO_PUBLIC_SUPABASE_ANON_KEY` is also read as a fallback if empty)
+  - `EXPO_PUBLIC_ARBITRUM_SEPOLIA_RPC_URL` — Public Arbitrum Sepolia JSON-RPC URL
+  - `EXPO_PUBLIC_REWARD_GATE_ADDRESS` — Deployed `DeHealthRewardGate` address
+  - `EXPO_PUBLIC_DHT_TOKEN_ADDRESS` — Deployed `DeHealthToken` (`$DHT`) address
+  - `EXPO_PUBLIC_GOVERNANCE_PIN` — Optional local Governance Inspector PIN override (leave blank to prompt on-device)
+  - `EXPO_PUBLIC_WALLETCONNECT_PROJECT_ID` — WalletConnect v2 Project ID
+- **Smart Contract Deployment (`.env` at root or `contracts/.env` from [`.env.example`](.env.example)):**
+  - `ARBITRUM_SEPOLIA_RPC_URL` — Arbitrum Sepolia JSON-RPC endpoint
+  - `DEPLOYER_PRIVATE_KEY` — Testnet-only deployer key funded with Arbitrum Sepolia ETH
 
----
-
-## Running the App
+### 3. Launch the Mobile / Web Client
 
 ```bash
-# Mobile client on physical device via Expo Go (SDK 51)
 cd mobile
-npx expo start --tunnel --clear
-
-# Web client (Metro bundler)
-cd mobile
-npx expo start --web
+npx expo start -c
 ```
 
-> **Note:** Native/CJS dependencies (`expo-secure-store`, `expo-clipboard`, `@walletconnect/universal-provider`) use Metro-safe dynamic `import` + `.default` unwrapping + synchronous `require` fallback for Expo Go / Hermes compatibility.
+Scan the QR code with **Expo Go (SDK 51)**, or use `npx expo start --web` to launch in a browser (and `npx expo start --tunnel --clear` when testing on a device outside your local LAN).
+
+### 4. Smart Contracts & Supabase Migrations
+
+- **Contracts:** Compile artifacts with `npm run build:contracts`. Use [`contracts/scripts/deploy.ts`](contracts/scripts/deploy.ts) with Hardhat to deploy `DeHealthToken` and `DeHealthRewardGate` to Arbitrum Sepolia, then copy the deployed addresses into `mobile/.env`.
+- **Supabase:** Apply all 8 SQL migrations in `supabase/migrations/` in numeric order (`001_initial_schema.sql` through `008_harden_google_embedded_vault_rls.sql`) to your Supabase PostgreSQL instance.
 
 ---
 
-## Verification Gate
+## Verification & Test Suite
 
 Run the full workspace verification gate from the repository root:
 
@@ -190,23 +150,26 @@ Run the full workspace verification gate from the repository root:
 npm run lint && npm run typecheck:tests && npm run build && npm test
 ```
 
-Individual workspace commands:
+`npm run build` builds `@dehealth/shared`, `@dehealth/contracts`, and `@dehealth/mobile` in sequence and emits `mobile/dist/` cleanly on fresh checkouts.
+
+### Test Breakdown (`1,093` Total)
+
+| Command | Scope | Verified Count |
+|---|---|---:|
+| `npm run test:contracts` | Hardhat contract unit, deployment script, and env-loading tests | `17` |
+| `npm run test:unit:shared` | Shared Zod zero-egress validators and EIP-712 unit tests | `121` |
+| `npm run test:unit:mobile` | Mobile services, encrypted storage, adaptive engine, and screen tests | `866` |
+| `npm run test:e2e` | Hardhat end-to-end protocol lifecycle tests across Tiers 1–4 | `89` |
+| **`npm test`** | **Full monorepo suite** | **`1,093`** |
+
+Individual check commands from root [`package.json`](package.json):
 
 ```bash
 npm run lint                 # TypeScript project build check + mobile app typecheck
-npm run typecheck:tests      # TypeScript check for shared & mobile test suites
-npm run build                # Build shared -> contracts -> mobile
-npm run test:contracts       # Hardhat contract unit, deployment & env tests (17 passing)
-npm run test:unit            # Shared (121 passing) + Mobile (29 files, 767 passing)
-npm run test:e2e             # 4-tier Hardhat E2E lifecycle suite (89 passing)
-npm run test                 # Full suite (994 passing tests total)
+npm run typecheck:tests      # TypeScript check across shared and mobile test suites
+npm run build                # Build shared -> contracts -> mobile (emits mobile/dist/)
+npm run test:unit            # Run shared + mobile Vitest suites
 ```
-
----
-
-## Academic Context
-
-Submitted in partial fulfilment of the **B.Sc. (Hons) in Software Engineering** at **Asia Pacific University of Technology & Innovation (APU)**, aligned with **UN Sustainable Development Goal 3 — Good Health and Well-being**.
 
 ---
 
