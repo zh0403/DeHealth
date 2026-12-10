@@ -258,6 +258,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
   const isMountedRef = useRef<boolean>(true);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const isRefreshingRef = useRef<boolean>(false);
 
@@ -265,6 +266,10 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -390,6 +395,8 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   const [isImportingKey, setIsImportingKey] = useState<boolean>(false);
   const isImportingKeyRef = useRef<boolean>(false);
   const [walletFeedback, setWalletFeedback] = useState<string | null>(null);
+  const [isWalletAddressCopied, setIsWalletAddressCopied] =
+    useState<boolean>(false);
   const [isSigningOut, setIsSigningOut] = useState<boolean>(false);
   const isSigningOutRef = useRef<boolean>(false);
 
@@ -449,11 +456,26 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
 
   const handleCopy = async (text: string, label: string): Promise<void> => {
     const copied = await copyWalletAddressToClipboard(text);
+    if (!isMountedRef.current) {
+      return;
+    }
     setWalletFeedback(
       copied
         ? `${label} copied to clipboard!`
         : `${label} selected. Copy via keyboard or long press.`
     );
+    if (copied && label === "Address") {
+      setIsWalletAddressCopied(true);
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = setTimeout(() => {
+        if (isMountedRef.current) {
+          setIsWalletAddressCopied(false);
+        }
+        copyTimerRef.current = null;
+      }, 2500);
+    }
   };
 
   const handleSignOutPress = async (): Promise<void> => {
@@ -882,11 +904,9 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
       {/* Editorial Screen Header */}
       <View style={styles.screenHeader}>
         <Text style={styles.title}>Dashboard</Text>
-        <View style={styles.cycleHeaderPill}>
-          <Text style={styles.cycleHeaderPillText}>
-            Cycle #{effectiveCycle.cycleNumber} • Day {cycleDayNumber} of 14
-          </Text>
-        </View>
+        <Text style={styles.cycleHeaderMeta}>
+          Cycle #{effectiveCycle.cycleNumber} • Day {cycleDayNumber} of 14
+        </Text>
       </View>
 
       {/* Non-Intrusive 14-Day Bi-Weekly Check-In Due Banner */}
@@ -906,7 +926,12 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             </Text>
           </View>
           <Pressable
-            style={styles.biWeeklyReviewBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Review 14-Day Adaptation"
+            style={({ pressed }) => [
+              styles.biWeeklyReviewBtn,
+              pressed ? styles.btnPressed : null
+            ]}
             onPress={() => {
               setIsReviewModalOpen(true);
             }}
@@ -947,34 +972,48 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             >
               <View style={styles.innerGlowRing}>
                 <Text style={styles.ringPercentText}>{ringProgress.pct}%</Text>
-                <Text style={styles.ringSubtext}>{ringProgress.label}</Text>
+                <Text
+                  style={[
+                    styles.ringSubtext,
+                    ringProgress.pct >= 100 ? styles.ringSubtextComplete : null
+                  ]}
+                >
+                  {ringProgress.label}
+                </Text>
               </View>
             </View>
           </View>
 
           <View style={styles.heroStatsGrid}>
-            <View style={styles.heroStatTile}>
-              <Text style={styles.heroStatLabel}>Cycle Day</Text>
-              <Text style={styles.heroStatValue}>Day {cycleDayNumber}/14</Text>
+            <View style={styles.heroStatsRow}>
+              <View style={styles.heroStatCell}>
+                <Text style={styles.heroStatLabel}>Cycle Day</Text>
+                <Text style={styles.heroStatValue}>Day {cycleDayNumber}/14</Text>
+              </View>
+              <View style={styles.heroStatVerticalDivider} />
+              <View style={styles.heroStatCell}>
+                <Text style={styles.heroStatLabel}>Active Streak</Text>
+                <Text style={[styles.heroStatValue, styles.heroStatStreak]}>
+                  {streakCount}d
+                </Text>
+              </View>
             </View>
-            <View style={styles.heroStatTile}>
-              <Text style={styles.heroStatLabel}>Active Streak</Text>
-              <Text style={[styles.heroStatValue, styles.heroStatStreak]}>
-                {streakCount}d
-              </Text>
-            </View>
-            <View style={styles.heroStatTile}>
-              <Text style={styles.heroStatLabel}>$DHT Balance</Text>
-              <Text style={[styles.heroStatValue, styles.heroStatAccent]}>
-                {tokenBalanceDht}
-              </Text>
-            </View>
-            <View style={styles.heroStatTile}>
-              <Text style={styles.heroStatLabel}>Goal</Text>
-              <Text style={styles.heroStatValue}>
-                {effectiveCycle.goal.charAt(0).toUpperCase() +
-                  effectiveCycle.goal.slice(1)}
-              </Text>
+            <View style={styles.heroStatsHorizontalDivider} />
+            <View style={styles.heroStatsRow}>
+              <View style={styles.heroStatCell}>
+                <Text style={styles.heroStatLabel}>$DHT Balance</Text>
+                <Text style={[styles.heroStatValue, styles.heroStatAccent]}>
+                  {tokenBalanceDht}
+                </Text>
+              </View>
+              <View style={styles.heroStatVerticalDivider} />
+              <View style={styles.heroStatCell}>
+                <Text style={styles.heroStatLabel}>Goal</Text>
+                <Text style={styles.heroStatValue}>
+                  {effectiveCycle.goal.charAt(0).toUpperCase() +
+                    effectiveCycle.goal.slice(1)}
+                </Text>
+              </View>
             </View>
           </View>
         </View>
@@ -1049,11 +1088,12 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
           </View>
 
           <View style={styles.weightMetricsRow}>
-            <View style={styles.weightMetricBox}>
+            <View style={styles.weightMetricCell}>
               <Text style={styles.weightMetricLabel}>Latest Weight</Text>
               <Text style={styles.weightMetricVal}>{latestWeightKg} kg</Text>
             </View>
-            <View style={styles.weightMetricBox}>
+            <View style={styles.metricColumnDivider} />
+            <View style={styles.weightMetricCell}>
               <Text style={styles.weightMetricLabel}>7-Day Rolling Avg</Text>
               <Text style={styles.weightMetricVal}>
                 {rollingAvgWeight !== null
@@ -1061,7 +1101,8 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                   : `${latestWeightKg} kg`}
               </Text>
             </View>
-            <View style={styles.weightMetricBox}>
+            <View style={styles.metricColumnDivider} />
+            <View style={styles.weightMetricCell}>
               <Text style={styles.weightMetricLabel}>Daily Target</Text>
               <Text style={styles.weightMetricVal}>
                 {effectiveCycle.targetDailyCalories} kcal
@@ -1070,7 +1111,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
           </View>
         </View>
 
-        <View style={styles.adaptationGuardBox}>
+        <View style={styles.adaptationGuardCallout}>
           <Text style={styles.adaptationGuardTag}>
             {!reviewDue
               ? "7-Day Rolling Adaptation • Mid-Cycle Guard"
@@ -1097,7 +1138,10 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Log Weight / Biometrics"
-            style={styles.logWeightPrimaryBtn}
+            style={({ pressed }) => [
+              styles.logWeightPrimaryBtn,
+              pressed ? styles.btnPressed : null
+            ]}
             onPress={handleOpenWeightModal}
           >
             <Text style={styles.logWeightPrimaryBtnText}>
@@ -1110,9 +1154,12 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             accessibilityLabel="14-Day Plan Review"
             accessibilityState={{ disabled: !reviewDue }}
             disabled={!reviewDue}
-            style={[
+            style={({ pressed }) => [
               styles.openReviewSecondaryBtn,
-              !reviewDue ? styles.openReviewSecondaryBtnDisabled : null
+              !reviewDue
+                ? styles.openReviewSecondaryBtnDisabled
+                : styles.openReviewSecondaryBtnReady,
+              pressed && reviewDue ? styles.btnPressed : null
             ]}
             onPress={() => {
               if (reviewDue) {
@@ -1123,7 +1170,9 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             <Text
               style={[
                 styles.openReviewSecondaryBtnText,
-                !reviewDue ? styles.openReviewSecondaryBtnTextDisabled : null
+                !reviewDue
+                  ? styles.openReviewSecondaryBtnTextDisabled
+                  : styles.openReviewSecondaryBtnTextReady
               ]}
             >
               14-Day Review
@@ -1165,8 +1214,9 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                 ? "Collapse to 7-Day Week View"
                 : "Expand to Month Calendar View"
             }
+            hitSlop={CADENCE_TOGGLE_HIT_SLOP}
             style={({ pressed }) => [
-              styles.cadenceTogglePill,
+              styles.cadenceToggleBtn,
               pressed ? styles.btnPressed : null
             ]}
             onPress={() => {
@@ -1199,7 +1249,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         {/* Row 2: Secondary Metadata Row (Cycle Start + Days Active) */}
         <View testID="cadence-header-row-2" style={styles.cadenceHeaderRowMeta}>
           <View testID="cadence-cycle-start-pill" style={styles.cycleStartSubRow}>
-            <AppIcon name="calendar" size={12} color={theme.colors.accent} />
+            <AppIcon name="calendar" size={12} color={theme.colors.textMuted} />
             <Text style={styles.cycleStartSubText}>
               Cycle Start: {formatShortMonthDay(cycleStartDateKey)}
             </Text>
@@ -1219,6 +1269,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                 testID="cadence-prev-week"
                 accessibilityRole="button"
                 accessibilityLabel="Previous Week"
+                hitSlop={CADENCE_NAV_HIT_SLOP}
                 style={({ pressed }) => [
                   styles.monthNavBtn,
                   pressed ? styles.btnPressed : null
@@ -1247,6 +1298,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                 testID="cadence-next-week"
                 accessibilityRole="button"
                 accessibilityLabel="Next Week"
+                hitSlop={CADENCE_NAV_HIT_SLOP}
                 style={({ pressed }) => [
                   styles.monthNavBtn,
                   pressed ? styles.btnPressed : null
@@ -1335,6 +1387,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                 testID="cadence-prev-month"
                 accessibilityRole="button"
                 accessibilityLabel="Previous Month"
+                hitSlop={CADENCE_NAV_HIT_SLOP}
                 style={({ pressed }) => [
                   styles.monthNavBtn,
                   pressed ? styles.btnPressed : null
@@ -1363,6 +1416,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                 testID="cadence-next-month"
                 accessibilityRole="button"
                 accessibilityLabel="Next Month"
+                hitSlop={CADENCE_NAV_HIT_SLOP}
                 style={({ pressed }) => [
                   styles.monthNavBtn,
                   pressed ? styles.btnPressed : null
@@ -1461,9 +1515,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
               </Text>
             </View>
           ) : (
-            <View style={styles.standardBadgePill}>
-              <Text style={styles.standardBadgeText}>100% Standard</Text>
-            </View>
+            <Text style={styles.metaInlineLabel}>100% Standard</Text>
           )}
         </View>
 
@@ -1520,13 +1572,11 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                 ? "Connected External Wallet"
                 : "Embedded Mini Wallet"}
             </Text>
-            <View style={styles.walletBadgePill}>
-              <Text style={styles.walletBadgeTag}>
-                {isExternalSession
-                  ? `Read-Only • ${externalWalletProviderLabel}`
-                  : "Arbitrum Sepolia"}
-              </Text>
-            </View>
+            <Text style={styles.metaInlineLabel}>
+              {isExternalSession
+                ? `Read-Only • ${externalWalletProviderLabel}`
+                : "Arbitrum Sepolia"}
+            </Text>
           </View>
 
           <Text style={styles.walletDescription}>
@@ -1535,9 +1585,9 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
               : "Non-custodial on-device wallet secured in SecureStore for Arbitrum Sepolia proof claims."}
           </Text>
 
-          {/* Clean $ETH & $DHT Balance Rows */}
+          {/* Clean $ETH & $DHT Balance Strip */}
           <View testID="dashboard-wallet-balances-row" style={styles.balancesRow}>
-            <View style={styles.balanceBox}>
+            <View style={styles.balanceCell}>
               <Text style={styles.balanceLabel}>Arbitrum Sepolia Gas</Text>
               <Text
                 testID="dashboard-eth-balance-value"
@@ -1546,7 +1596,8 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                 {nativeEthBalance ?? "0.0000"} ETH
               </Text>
             </View>
-            <View style={styles.balanceBox}>
+            <View style={styles.balanceVerticalDivider} />
+            <View style={styles.balanceCell}>
               <Text style={styles.balanceLabel}>Habit Rewards</Text>
               <Text
                 testID="dashboard-dht-balance-value"
@@ -1618,48 +1669,64 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
           >
             {effectiveUserAddress}
           </Text>
+        </View>
 
-          <View style={styles.walletBtnRow}>
+        <View style={styles.walletBtnRow}>
+          <Pressable
+            testID="dashboard-copy-address-button"
+            accessibilityRole="button"
+            accessibilityLabel="Copy Address"
+            style={({ pressed }) => [
+              styles.walletActionBtn,
+              isWalletAddressCopied ? styles.walletActionBtnCopied : null,
+              pressed ? styles.btnPressed : null
+            ]}
+            onPress={() => {
+              if (activeWalletAddress) {
+                void handleCopy(activeWalletAddress, "Address");
+              }
+            }}
+          >
+            <AppIcon
+              name={isWalletAddressCopied ? "check" : "copy"}
+              size={13}
+              color={
+                isWalletAddressCopied
+                  ? theme.colors.success
+                  : theme.colors.accent
+              }
+            />
+            <Text
+              style={[
+                styles.walletActionBtnText,
+                isWalletAddressCopied ? styles.walletActionBtnTextCopied : null
+              ]}
+            >
+              {isWalletAddressCopied ? "Copied ✓" : "Copy Address"}
+            </Text>
+          </Pressable>
+
+          {!isExternalSession ? (
             <Pressable
-              testID="dashboard-copy-address-button"
+              testID="dashboard-manage-wallet-key-button"
               accessibilityRole="button"
-              accessibilityLabel="Copy Address"
+              accessibilityLabel="Export Private Key"
               style={({ pressed }) => [
-                styles.walletActionBtn,
+                styles.walletSecondaryBtn,
                 pressed ? styles.btnPressed : null
               ]}
-              onPress={() => {
-                if (activeWalletAddress) {
-                  void handleCopy(activeWalletAddress, "Address");
-                }
-              }}
+              onPress={handleOpenWalletKeyModal}
             >
-              <AppIcon name="copy" size={13} color={theme.colors.accentText} />
-              <Text style={styles.walletActionBtnText}>Copy Address</Text>
+              <AppIcon
+                name="key"
+                size={13}
+                color={theme.colors.textPrimary}
+              />
+              <Text style={styles.walletSecondaryBtnText}>
+                Export Private Key
+              </Text>
             </Pressable>
-
-            {!isExternalSession ? (
-              <Pressable
-                testID="dashboard-manage-wallet-key-button"
-                accessibilityRole="button"
-                accessibilityLabel="Export Private Key"
-                style={({ pressed }) => [
-                  styles.walletSecondaryBtn,
-                  pressed ? styles.btnPressed : null
-                ]}
-                onPress={handleOpenWalletKeyModal}
-              >
-                <AppIcon
-                  name="key"
-                  size={13}
-                  color={theme.colors.textPrimary}
-                />
-                <Text style={styles.walletSecondaryBtnText}>
-                  Export Private Key
-                </Text>
-              </Pressable>
-            ) : null}
-          </View>
+          ) : null}
         </View>
 
         {walletFeedback ? (
@@ -1712,12 +1779,12 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
 
       {/* Reward Perks Vault Launcher Card */}
       <View style={styles.card}>
-        <View style={styles.cardHeaderRow}>
+        <View style={styles.perksHeaderRow}>
           <View style={styles.perksTitleGroup}>
-            <View style={styles.perksIconWrap}>
-              <AppIcon name="gift" size={16} color={theme.colors.accent} />
+            <View style={styles.perksEmblemRing}>
+              <AppIcon name="award" size={14} color={theme.colors.accent} />
             </View>
-            <View>
+            <View style={styles.perksTitleCol}>
               <Text style={styles.perksTitle}>Reward Perks Vault</Text>
               <Text style={styles.perksSubtitle}>
                 Available: {tokenBalanceDht} DHT
@@ -1733,7 +1800,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             ]}
             onPress={onOpenPerksDrawer}
           >
-            <Text style={styles.openPerksBtnText}>Open ›</Text>
+            <Text style={styles.openPerksBtnText}>Open →</Text>
           </Pressable>
         </View>
         <Text style={styles.perksDesc}>
@@ -1746,7 +1813,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
       <View style={styles.card}>
         <View style={styles.cardHeaderRow}>
           <Text style={styles.label}>Cryptographic Proofs</Text>
-          <Text style={styles.proofBadgeTag}>EIP-712 / Keccak-256</Text>
+          <Text style={styles.metaInlineLabel}>EIP-712 / Keccak-256</Text>
         </View>
 
         {lastProofHash ? (
@@ -1775,7 +1842,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             </Text>
 
             {lastTxHash ? (
-              <View style={{ marginTop: 6 }}>
+              <View style={styles.lastTxSection}>
                 <Text style={styles.hashLabel}>
                   {isLiveClaim
                     ? "Arbitrum Sepolia Transaction"
@@ -1815,7 +1882,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
       <View style={styles.card}>
         <View style={styles.cardHeaderRow}>
           <Text style={styles.label}>Protocol Governance</Text>
-          <Text style={styles.proofBadgeTag}>Arbitrum Sepolia</Text>
+          <Text style={styles.metaInlineLabel}>Arbitrum Sepolia</Text>
         </View>
         <Text style={styles.walletDescription}>
           Threshold: {effectiveGovernanceConfig.inactivityThresholdHours}h •
@@ -1849,7 +1916,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             <>
               <View style={styles.cardHeaderRow}>
                 <Text style={styles.label}>Account Session</Text>
-                <Text style={styles.proofBadgeTag}>{authMethodBadgeLabel}</Text>
+                <Text style={styles.metaInlineLabel}>{authMethodBadgeLabel}</Text>
               </View>
               <Text style={styles.walletDescription}>
                 Signed in as{" "}
@@ -1972,9 +2039,10 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                 accessibilityLabel="Save Weigh-In"
                 accessibilityState={{ disabled: isSubmittingWeight }}
                 disabled={isSubmittingWeight}
-                style={[
+                style={({ pressed }) => [
                   styles.saveWeightBtn,
-                  isSubmittingWeight ? styles.saveWeightBtnDisabled : null
+                  isSubmittingWeight ? styles.saveWeightBtnDisabled : null,
+                  pressed && !isSubmittingWeight ? styles.btnPressed : null
                 ]}
                 onPress={() => {
                   void handleSaveWeightLog();
@@ -1989,7 +2057,10 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                 accessibilityRole="button"
                 accessibilityLabel="Cancel Weigh-In"
                 disabled={isSubmittingWeight}
-                style={styles.cancelWeightBtn}
+                style={({ pressed }) => [
+                  styles.cancelWeightBtn,
+                  pressed && !isSubmittingWeight ? styles.btnPressed : null
+                ]}
                 onPress={() => {
                   if (!isSubmittingWeight) {
                     setIsWeightModalOpen(false);
@@ -2107,7 +2178,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                 disabled={isExportingKey}
                 style={({ pressed }) => [
                   styles.walletSecondaryBtn,
-                  { marginTop: 8, marginBottom: 14 },
+                  styles.walletRevealToggleBtn,
                   pressed ? styles.btnPressed : null
                 ]}
                 onPress={() => {
@@ -2168,9 +2239,10 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                   accessibilityRole="button"
                   accessibilityLabel="Import Private Key"
                   disabled={isImportingKey}
-                  style={[
+                  style={({ pressed }) => [
                     styles.saveWeightBtn,
-                    isImportingKey ? styles.saveWeightBtnDisabled : null
+                    isImportingKey ? styles.saveWeightBtnDisabled : null,
+                    pressed && !isImportingKey ? styles.btnPressed : null
                   ]}
                   onPress={() => {
                     void handleImportPrivateKeySubmit();
@@ -2185,7 +2257,10 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                   testID="wallet-key-modal-close"
                   accessibilityRole="button"
                   accessibilityLabel="Close Wallet Key Management Modal"
-                  style={styles.cancelWeightBtn}
+                  style={({ pressed }) => [
+                    styles.cancelWeightBtn,
+                    pressed ? styles.btnPressed : null
+                  ]}
                   onPress={handleCloseWalletKeyModal}
                 >
                   <Text style={styles.cancelWeightBtnText}>Close</Text>
@@ -2199,41 +2274,36 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   );
 };
 
+const CADENCE_TOGGLE_HIT_SLOP = { top: 6, bottom: 6, left: 6, right: 6 } as const;
+const CADENCE_NAV_HIT_SLOP = { top: 6, bottom: 6, left: 6, right: 6 } as const;
+
 function createStyles(theme: ThemeTokens) {
-  const { colors, radii, shadows, typography } = theme;
+  const { buttons, colors, radii, shadows, spacing, typography } = theme;
   return StyleSheet.create({
     container: {
       flex: 1,
       backgroundColor: colors.bg
     },
     scrollContent: {
-      padding: 16,
-      paddingBottom: 32
+      padding: spacing.lg,
+      paddingBottom: spacing.xxxl
     },
     screenHeader: {
       flexDirection: "row",
-      alignItems: "center",
+      alignItems: "baseline",
       justifyContent: "space-between",
       marginBottom: 14,
-      gap: 8
+      gap: spacing.sm
     },
     title: {
-      fontSize: 22,
-      fontWeight: "800",
-      color: colors.textPrimary,
-      letterSpacing: -0.4
+      ...typography.h1,
+      color: colors.textPrimary
     },
-    cycleHeaderPill: {
-      backgroundColor: colors.accentSoft,
-      paddingHorizontal: 10,
-      paddingVertical: 5,
-      borderRadius: radii.pill
-    },
-    cycleHeaderPillText: {
+    cycleHeaderMeta: {
+      ...typography.caption,
+      ...typography.weightSemiBold,
       ...typography.tabularNums,
-      fontSize: 11,
-      fontWeight: "700",
-      color: colors.accent
+      color: colors.textMuted
     },
     biWeeklyBanner: {
       flexDirection: "row",
@@ -2243,8 +2313,10 @@ function createStyles(theme: ThemeTokens) {
       borderRadius: radii.lg,
       padding: 14,
       marginBottom: 14,
-      borderWidth: 1.5,
-      borderColor: colors.accent,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderLeftWidth: 3,
+      borderLeftColor: colors.accent,
       ...shadows.card
     },
     biWeeklyBannerTextCol: {
@@ -2252,49 +2324,47 @@ function createStyles(theme: ThemeTokens) {
       marginRight: 10
     },
     biWeeklyBannerTag: {
+      ...typography.label,
       fontSize: 10,
-      fontWeight: "700",
       color: colors.accent,
-      letterSpacing: 0.5,
       marginBottom: 2
     },
     biWeeklyBannerTitle: {
-      fontSize: 15,
-      fontWeight: "800",
+      ...typography.h3,
+      ...typography.weightExtraBold,
       color: colors.textPrimary
     },
     biWeeklyBannerSub: {
-      fontSize: 12,
+      ...typography.caption,
+      ...typography.weightRegular,
+      ...typography.tabularNums,
       color: colors.textSecondary,
       marginTop: 2,
       lineHeight: 17
     },
     biWeeklyReviewBtn: {
-      backgroundColor: colors.accent,
-      paddingHorizontal: 14,
-      paddingVertical: 10,
-      borderRadius: radii.md
+      ...buttons.secondaryTonal.container,
+      paddingHorizontal: 14
     },
     biWeeklyReviewBtnText: {
-      fontSize: 12,
-      fontWeight: "700",
-      color: colors.accentText
+      ...buttons.secondaryTonal.label
     },
     noticePill: {
       backgroundColor: colors.successSoft,
       borderRadius: radii.md,
-      padding: 12,
-      marginBottom: 12
+      padding: spacing.md,
+      marginBottom: spacing.md
     },
     noticePillText: {
-      fontSize: 12,
-      fontWeight: "700",
+      ...typography.caption,
+      ...typography.weightBold,
+      ...typography.tabularNums,
       color: colors.success
     },
     heroCard: {
       backgroundColor: colors.surface,
       borderRadius: radii.lg,
-      padding: 16,
+      padding: spacing.lg,
       marginBottom: 14,
       borderWidth: 1,
       borderColor: colors.border,
@@ -2333,42 +2403,57 @@ function createStyles(theme: ThemeTokens) {
       paddingHorizontal: 4
     },
     ringPercentText: {
+      ...typography.h1,
       ...typography.tabularNums,
       fontSize: 21,
-      fontWeight: "800",
+      lineHeight: 25,
       color: colors.textPrimary
     },
     ringSubtext: {
+      ...typography.label,
       fontSize: 9,
+      lineHeight: 12,
       color: colors.accent,
-      fontWeight: "700",
-      textTransform: "uppercase",
       textAlign: "center",
       marginTop: 2
     },
+    ringSubtextComplete: {
+      color: colors.success
+    },
     heroStatsGrid: {
       flex: 1,
-      flexDirection: "row",
-      flexWrap: "wrap",
-      gap: 8
+      justifyContent: "center"
     },
-    heroStatTile: {
-      width: "47%",
-      backgroundColor: colors.surfaceMuted,
-      borderRadius: radii.md,
-      paddingVertical: 8,
-      paddingHorizontal: 10
+    heroStatsRow: {
+      flexDirection: "row",
+      alignItems: "stretch"
+    },
+    heroStatCell: {
+      flex: 1,
+      paddingVertical: 6,
+      paddingHorizontal: 8
+    },
+    heroStatVerticalDivider: {
+      width: 1,
+      backgroundColor: colors.border,
+      marginVertical: 4
+    },
+    heroStatsHorizontalDivider: {
+      height: 1,
+      backgroundColor: colors.border,
+      marginHorizontal: 4
     },
     heroStatLabel: {
+      ...typography.label,
       fontSize: 10,
-      fontWeight: "600",
+      lineHeight: 13,
       color: colors.textMuted,
-      marginBottom: 2
+      marginBottom: 3
     },
     heroStatValue: {
+      ...typography.h3,
+      ...typography.weightExtraBold,
       ...typography.tabularNums,
-      fontSize: 14,
-      fontWeight: "800",
       color: colors.textPrimary
     },
     heroStatStreak: {
@@ -2383,7 +2468,7 @@ function createStyles(theme: ThemeTokens) {
       justifyContent: "space-around",
       width: "100%",
       marginTop: 14,
-      paddingTop: 12,
+      paddingTop: spacing.md,
       borderTopWidth: 1,
       borderTopColor: colors.border
     },
@@ -2392,12 +2477,14 @@ function createStyles(theme: ThemeTokens) {
       flex: 1
     },
     ringStatValue: {
+      ...typography.h3,
+      ...typography.weightExtraBold,
       ...typography.tabularNums,
-      fontSize: 15,
-      fontWeight: "800",
       color: colors.textPrimary
     },
     ringStatLabel: {
+      ...typography.caption,
+      ...typography.weightRegular,
       fontSize: 11,
       color: colors.textMuted,
       marginTop: 2
@@ -2410,7 +2497,7 @@ function createStyles(theme: ThemeTokens) {
     card: {
       backgroundColor: colors.surface,
       borderRadius: radii.lg,
-      padding: 16,
+      padding: spacing.lg,
       marginBottom: 14,
       borderWidth: 1,
       borderColor: colors.border,
@@ -2421,64 +2508,84 @@ function createStyles(theme: ThemeTokens) {
       flexWrap: "wrap",
       justifyContent: "space-between",
       alignItems: "center",
-      marginBottom: 12,
+      marginBottom: spacing.md,
       rowGap: 6,
-      columnGap: 8
+      columnGap: spacing.sm
     },
     label: {
-      fontSize: 12,
-      fontWeight: "700",
+      ...typography.label,
+      fontSize: 11,
       color: colors.textMuted,
-      textTransform: "uppercase",
-      letterSpacing: 0.5,
       flexShrink: 1
+    },
+    metaInlineLabel: {
+      ...typography.caption,
+      ...typography.weightMedium,
+      ...typography.tabularNums,
+      fontSize: 11,
+      color: colors.textMuted
     },
     trendDeltaPill: {
       paddingHorizontal: 9,
-      paddingVertical: 4,
+      paddingVertical: 3,
       borderRadius: radii.pill
     },
     trendDeltaNeutral: {
-      backgroundColor: colors.surfaceMuted
+      backgroundColor: "transparent",
+      paddingHorizontal: 0
     },
     trendDeltaActive: {
-      backgroundColor: colors.accentSoft
+      backgroundColor: colors.accentSoft,
+      borderWidth: 1,
+      borderColor: colors.accent
     },
     trendDeltaText: {
+      ...typography.caption,
+      ...typography.weightBold,
       ...typography.tabularNums,
-      fontSize: 11,
-      fontWeight: "700"
+      fontSize: 11
     },
     trendDeltaTextNeutral: {
-      color: colors.textSecondary
+      color: colors.textMuted
     },
     trendDeltaTextActive: {
       color: colors.accent
     },
     weightSummaryAnchor: {
-      marginBottom: 12
+      marginBottom: spacing.md
     },
     weightMetricsRow: {
       flexDirection: "row",
-      gap: 8
+      alignItems: "stretch",
+      borderTopWidth: 1,
+      borderBottomWidth: 1,
+      borderColor: colors.border,
+      paddingVertical: spacing.md
     },
-    weightMetricBox: {
+    weightMetricCell: {
       flex: 1,
-      backgroundColor: colors.surfaceMuted,
-      borderRadius: radii.md,
-      padding: 10,
-      alignItems: "center"
+      alignItems: "center",
+      justifyContent: "center",
+      paddingHorizontal: 4
+    },
+    metricColumnDivider: {
+      width: 1,
+      backgroundColor: colors.border,
+      marginVertical: 2
     },
     weightMetricLabel: {
-      fontSize: 10,
-      fontWeight: "600",
+      ...typography.caption,
+      ...typography.weightMedium,
+      fontSize: 11,
+      lineHeight: 14,
       color: colors.textMuted,
-      marginBottom: 3
+      marginBottom: 4,
+      textAlign: "center"
     },
     weightMetricVal: {
+      ...typography.h3,
+      ...typography.weightExtraBold,
       ...typography.tabularNums,
-      fontSize: 14,
-      fontWeight: "800",
       color: colors.textPrimary
     },
     weightSavedRow: {
@@ -2488,87 +2595,84 @@ function createStyles(theme: ThemeTokens) {
       backgroundColor: colors.successSoft,
       borderRadius: radii.sm,
       paddingHorizontal: 10,
-      paddingVertical: 7,
+      paddingVertical: 8,
       marginBottom: 10
     },
     weightSavedNotice: {
+      ...typography.caption,
+      ...typography.weightSemiBold,
+      ...typography.tabularNums,
       flex: 1,
       fontSize: 11,
-      color: colors.success,
-      fontWeight: "600"
+      color: colors.success
     },
-    adaptationGuardBox: {
-      backgroundColor: colors.surfaceMuted,
-      borderRadius: radii.md,
-      padding: 11,
-      marginBottom: 12
+    adaptationGuardCallout: {
+      borderLeftWidth: 2,
+      borderLeftColor: colors.accent,
+      paddingLeft: spacing.md,
+      paddingVertical: 2,
+      marginBottom: 14
     },
     adaptationGuardTag: {
-      fontSize: 11,
-      fontWeight: "700",
+      ...typography.label,
+      fontSize: 10,
       color: colors.accent,
       marginBottom: 3
     },
     adaptationGuardMetric: {
+      ...typography.caption,
+      ...typography.weightBold,
       ...typography.tabularNums,
       fontSize: 11,
-      fontWeight: "700",
       color: colors.textPrimary,
       marginBottom: 3
     },
     adaptationGuardText: {
+      ...typography.caption,
+      ...typography.weightRegular,
       fontSize: 11,
       color: colors.textSecondary,
       lineHeight: 16
     },
     weightActionsRow: {
       flexDirection: "row",
-      gap: 8
+      gap: spacing.sm
     },
     logWeightPrimaryBtn: {
+      ...buttons.primary.container,
       flex: 1,
-      backgroundColor: colors.accent,
-      minHeight: 42,
-      paddingVertical: 10,
-      paddingHorizontal: 12,
-      borderRadius: radii.md,
-      alignItems: "center",
-      justifyContent: "center"
+      paddingHorizontal: 12
     },
     logWeightPrimaryBtnText: {
-      fontSize: 12,
-      fontWeight: "700",
-      color: colors.accentText
+      ...buttons.primary.label
     },
     openReviewSecondaryBtn: {
-      backgroundColor: colors.surface,
-      minHeight: 42,
-      paddingVertical: 10,
-      paddingHorizontal: 14,
-      borderRadius: radii.md,
-      alignItems: "center",
-      justifyContent: "center",
-      borderWidth: 1,
+      ...buttons.secondaryOutlined.container,
+      minHeight: 48,
+      paddingHorizontal: 14
+    },
+    openReviewSecondaryBtnReady: {
       borderColor: colors.accent
     },
     openReviewSecondaryBtnDisabled: {
-      backgroundColor: colors.surfaceMuted,
-      borderColor: colors.borderStrong
+      borderColor: colors.border,
+      opacity: 0.55
     },
     openReviewSecondaryBtnText: {
-      fontSize: 12,
-      fontWeight: "700",
+      ...buttons.secondaryOutlined.label
+    },
+    openReviewSecondaryBtnTextReady: {
       color: colors.accent
     },
     openReviewSecondaryBtnTextDisabled: {
-      color: colors.textSecondary
+      color: colors.textMuted
     },
     cadenceHeaderRowPrimary: {
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "space-between",
-      gap: 8,
-      marginBottom: 8
+      gap: spacing.sm,
+      marginBottom: spacing.sm
     },
     cadenceHeaderTitle: {
       flex: 1,
@@ -2579,52 +2683,54 @@ function createStyles(theme: ThemeTokens) {
       alignItems: "center",
       justifyContent: "space-between",
       flexWrap: "wrap",
-      gap: 8,
+      gap: spacing.sm,
       marginBottom: 10
     },
     streakBadgeRow: {
       flexDirection: "row",
       alignItems: "center",
       gap: 4,
-      flexShrink: 0
-    },
-    streakIndicator: {
-      ...typography.tabularNums,
-      fontSize: 12,
-      fontWeight: "700",
-      color: colors.streak
-    },
-    cadenceTogglePill: {
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "center",
-      gap: 3,
-      minWidth: 68,
       flexShrink: 0,
-      backgroundColor: colors.accentSoft,
+      backgroundColor: colors.streakSoft,
+      borderWidth: 1,
+      borderColor: colors.streak,
       paddingHorizontal: 9,
       paddingVertical: 4,
+      minHeight: 26,
       borderRadius: radii.pill
     },
-    cadenceToggleText: {
+    streakIndicator: {
+      ...typography.caption,
+      ...typography.weightBold,
+      ...typography.tabularNums,
       fontSize: 11,
-      fontWeight: "700",
-      color: colors.accent
+      lineHeight: 14,
+      color: colors.streak
+    },
+    cadenceToggleBtn: {
+      ...buttons.tertiary.container,
+      flexDirection: "row",
+      gap: 3,
+      minWidth: 64,
+      minHeight: 32,
+      paddingVertical: 4,
+      paddingHorizontal: 8,
+      flexShrink: 0
+    },
+    cadenceToggleText: {
+      ...buttons.tertiary.label
     },
     cycleStartSubRow: {
       flexDirection: "row",
       alignItems: "center",
-      gap: 5,
-      backgroundColor: colors.surfaceMuted,
-      paddingHorizontal: 9,
-      paddingVertical: 4,
-      borderRadius: radii.pill
+      gap: 5
     },
     cycleStartSubText: {
+      ...typography.caption,
+      ...typography.weightMedium,
       ...typography.tabularNums,
       fontSize: 11,
-      fontWeight: "600",
-      color: colors.textSecondary
+      color: colors.textMuted
     },
     consistencyRow: {
       flexDirection: "row",
@@ -2637,13 +2743,14 @@ function createStyles(theme: ThemeTokens) {
       gap: 5
     },
     dayLabel: {
+      ...typography.caption,
+      ...typography.weightSemiBold,
       fontSize: 11,
-      fontWeight: "600",
       color: colors.textMuted
     },
     todayLabel: {
-      color: colors.accent,
-      fontWeight: "800"
+      ...typography.weightExtraBold,
+      color: colors.accent
     },
     dayDot: {
       width: 34,
@@ -2674,24 +2781,24 @@ function createStyles(theme: ThemeTokens) {
       opacity: 0.48
     },
     dayDotNumber: {
+      ...typography.caption,
+      ...typography.weightBold,
       ...typography.tabularNums,
-      fontSize: 12,
-      fontWeight: "700",
       color: colors.textPrimary
     },
     dayDotNumberToday: {
-      color: colors.accent,
-      fontWeight: "800"
+      ...typography.weightExtraBold,
+      color: colors.accent
     },
     dayDotNumberFuture: {
       color: colors.textMuted
     },
     cycleStartCellTag: {
+      ...typography.label,
       fontSize: 9,
-      fontWeight: "700",
-      color: colors.accent,
-      textTransform: "uppercase",
-      letterSpacing: 0.3
+      lineHeight: 12,
+      letterSpacing: 0.3,
+      color: colors.accent
     },
     cycleStartCellSpacer: {
       height: 12
@@ -2703,18 +2810,19 @@ function createStyles(theme: ThemeTokens) {
       marginBottom: 10
     },
     monthNavBtn: {
-      width: 30,
-      height: 30,
+      width: 32,
+      height: 32,
       borderRadius: radii.pill,
-      backgroundColor: colors.surfaceMuted,
+      backgroundColor: "transparent",
       borderWidth: 1,
       borderColor: colors.border,
       alignItems: "center",
       justifyContent: "center"
     },
     monthNavLabel: {
-      fontSize: 13,
-      fontWeight: "700",
+      ...typography.bodySmall,
+      ...typography.weightBold,
+      ...typography.tabularNums,
       color: colors.textPrimary
     },
     monthWeekdayHeaderRow: {
@@ -2722,10 +2830,10 @@ function createStyles(theme: ThemeTokens) {
       marginBottom: 6
     },
     monthWeekdayHeaderText: {
+      ...typography.label,
       flex: 1,
       textAlign: "center",
       fontSize: 10,
-      fontWeight: "700",
       color: colors.textMuted
     },
     monthWeekRow: {
@@ -2748,9 +2856,10 @@ function createStyles(theme: ThemeTokens) {
       opacity: 0.32
     },
     monthDayNumber: {
+      ...typography.caption,
+      ...typography.weightSemiBold,
       ...typography.tabularNums,
       fontSize: 11,
-      fontWeight: "600",
       color: colors.textPrimary
     },
     cycleStartDotIndicator: {
@@ -2764,154 +2873,157 @@ function createStyles(theme: ThemeTokens) {
     },
     adaptiveBadgePill: {
       backgroundColor: colors.warningSoft,
+      borderWidth: 1,
+      borderColor: colors.warning,
       paddingHorizontal: 9,
-      paddingVertical: 4,
+      paddingVertical: 3,
       borderRadius: radii.pill,
       flexShrink: 0,
       maxWidth: "100%"
     },
     adaptiveBadgeText: {
+      ...typography.caption,
+      ...typography.weightBold,
+      ...typography.tabularNums,
       fontSize: 11,
-      fontWeight: "700",
       color: colors.warning
     },
-    standardBadgePill: {
-      backgroundColor: colors.accentSoft,
-      paddingHorizontal: 9,
-      paddingVertical: 4,
-      borderRadius: radii.pill,
-      flexShrink: 0,
-      maxWidth: "100%"
-    },
-    standardBadgeText: {
-      fontSize: 11,
-      fontWeight: "700",
-      color: colors.accent
-    },
     metricValue: {
+      ...typography.h1,
       ...typography.tabularNums,
       fontSize: 20,
-      fontWeight: "800",
+      lineHeight: 26,
       color: colors.textPrimary
     },
     fatigueBadge: {
+      ...typography.caption,
+      ...typography.weightSemiBold,
+      ...typography.tabularNums,
       marginTop: 6,
-      fontSize: 12,
       color: colors.warning,
-      lineHeight: 17,
-      fontWeight: "600"
+      lineHeight: 17
     },
     standardSubtext: {
+      ...typography.caption,
+      ...typography.weightRegular,
       marginTop: 5,
-      fontSize: 12,
       color: colors.textSecondary
+    },
+    perksHeaderRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      marginBottom: 10,
+      gap: spacing.sm
     },
     perksTitleGroup: {
       flexDirection: "row",
       alignItems: "center",
-      gap: 10
+      gap: spacing.md,
+      flex: 1
     },
-    perksIconWrap: {
-      width: 36,
-      height: 36,
-      borderRadius: radii.md,
-      backgroundColor: colors.accentSoft,
+    perksEmblemRing: {
+      width: 32,
+      height: 32,
+      borderRadius: 16,
+      borderWidth: 1.5,
+      borderColor: colors.accent,
+      backgroundColor: "transparent",
       alignItems: "center",
       justifyContent: "center"
     },
+    perksTitleCol: {
+      flex: 1
+    },
     perksTitle: {
-      fontSize: 15,
-      fontWeight: "700",
+      ...typography.h3,
       color: colors.textPrimary
     },
     perksSubtitle: {
+      ...typography.caption,
+      ...typography.weightSemiBold,
       ...typography.tabularNums,
-      fontSize: 12,
-      fontWeight: "600",
       color: colors.accent
     },
     perksDesc: {
-      fontSize: 12,
+      ...typography.caption,
+      ...typography.weightRegular,
       color: colors.textSecondary,
       lineHeight: 18
     },
     openPerksBtn: {
-      backgroundColor: colors.accentSoft,
-      paddingVertical: 8,
-      paddingHorizontal: 14,
-      borderRadius: radii.pill
+      ...buttons.tertiary.container,
+      paddingHorizontal: 8
     },
     btnPressed: {
       opacity: 0.78
     },
     openPerksBtnText: {
-      fontSize: 12,
-      fontWeight: "700",
-      color: colors.accent
-    },
-    proofBadgeTag: {
-      fontSize: 10,
-      fontWeight: "700",
-      color: colors.success,
-      backgroundColor: colors.successSoft,
-      paddingHorizontal: 8,
-      paddingVertical: 3,
-      borderRadius: radii.pill
+      ...buttons.tertiary.label
     },
     proofCommitmentBox: {
       backgroundColor: colors.surfaceMuted,
       borderRadius: radii.md,
-      padding: 12
+      borderWidth: 1,
+      borderColor: colors.border,
+      padding: spacing.md
     },
     proofStatusRow: {
       flexDirection: "row",
       alignItems: "center",
-      marginBottom: 8,
+      marginBottom: spacing.sm,
       gap: 6
     },
     proofStatus: {
-      fontSize: 12,
-      fontWeight: "700",
+      ...typography.caption,
+      ...typography.weightBold,
       color: colors.textPrimary,
       flex: 1
     },
     proofStreakBadge: {
+      ...typography.caption,
+      ...typography.weightBold,
       ...typography.tabularNums,
       fontSize: 11,
-      fontWeight: "700",
       color: colors.success
     },
     hashLabel: {
+      ...typography.label,
       fontSize: 10,
-      fontWeight: "600",
       color: colors.textMuted,
       marginBottom: 2
     },
     hashText: {
+      ...typography.mono,
       fontSize: 11,
-      fontFamily: "monospace",
       color: colors.textPrimary,
       marginBottom: 6
     },
+    lastTxSection: {
+      marginTop: 6
+    },
     proofAuditNotice: {
+      ...typography.caption,
+      ...typography.weightSemiBold,
       fontSize: 11,
-      fontWeight: "600",
       color: colors.success,
       marginTop: 2
     },
     emptyProofBox: {
-      backgroundColor: colors.surfaceMuted,
-      borderRadius: radii.md,
-      padding: 14,
+      borderTopWidth: 1,
+      borderTopColor: colors.border,
+      paddingTop: spacing.md,
+      paddingBottom: 2,
       alignItems: "center"
     },
     emptyProofText: {
-      fontSize: 13,
-      fontWeight: "600",
+      ...typography.bodySmall,
+      ...typography.weightSemiBold,
       color: colors.textPrimary
     },
     emptyProofSub: {
-      fontSize: 12,
+      ...typography.caption,
+      ...typography.weightRegular,
       color: colors.textSecondary,
       marginTop: 4,
       textAlign: "center"
@@ -2928,267 +3040,256 @@ function createStyles(theme: ThemeTokens) {
       maxWidth: 390,
       backgroundColor: colors.surface,
       borderRadius: radii.xl,
-      padding: 20,
+      padding: spacing.xl,
       borderWidth: 1,
       borderColor: colors.border,
       ...shadows.modal
     },
     modalTitle: {
+      ...typography.h2,
+      ...typography.weightExtraBold,
       fontSize: 18,
-      fontWeight: "800",
       color: colors.textPrimary,
       marginBottom: 4
     },
     modalSubtitle: {
-      fontSize: 12,
+      ...typography.caption,
+      ...typography.weightRegular,
       color: colors.textSecondary,
       marginBottom: 14,
       lineHeight: 17
     },
     inputLabel: {
-      fontSize: 12,
-      fontWeight: "600",
+      ...typography.caption,
+      ...typography.weightSemiBold,
       color: colors.textSecondary,
       marginBottom: 6
     },
     textInput: {
+      ...typography.body,
+      ...typography.weightSemiBold,
       ...typography.tabularNums,
       backgroundColor: colors.surfaceMuted,
       borderRadius: radii.md,
       borderWidth: 1,
       borderColor: colors.border,
-      paddingHorizontal: 12,
+      minHeight: 46,
+      paddingHorizontal: 14,
       paddingVertical: 10,
       color: colors.textPrimary,
-      fontSize: 14,
-      marginBottom: 12
+      marginBottom: spacing.md
     },
     errorText: {
-      fontSize: 12,
+      ...typography.caption,
+      ...typography.weightSemiBold,
       color: colors.danger,
-      marginBottom: 10,
-      fontWeight: "600"
+      marginBottom: 10
     },
     modalBtnRow: {
       flexDirection: "row",
-      gap: 8,
+      gap: spacing.sm,
       marginTop: 6
     },
     saveWeightBtn: {
+      ...buttons.primary.container,
       flex: 1,
-      backgroundColor: colors.accent,
       minHeight: 44,
-      paddingVertical: 11,
-      borderRadius: radii.md,
-      alignItems: "center",
-      justifyContent: "center"
+      paddingVertical: 11
     },
     saveWeightBtnDisabled: {
       opacity: 0.55
     },
     saveWeightBtnText: {
-      fontSize: 13,
-      fontWeight: "700",
-      color: colors.accentText
+      ...buttons.primary.label,
+      fontSize: 13
     },
     cancelWeightBtn: {
-      paddingHorizontal: 16,
-      minHeight: 44,
-      paddingVertical: 11,
-      borderRadius: radii.md,
-      backgroundColor: colors.surfaceMuted,
-      borderWidth: 1,
-      borderColor: colors.border,
-      alignItems: "center",
-      justifyContent: "center"
+      ...buttons.secondaryOutlined.container,
+      paddingHorizontal: spacing.lg
     },
     cancelWeightBtnText: {
-      fontSize: 13,
-      fontWeight: "700",
-      color: colors.textPrimary
-    },
-    walletBadgePill: {
-      backgroundColor: colors.accentSoft,
-      paddingHorizontal: 9,
-      paddingVertical: 4,
-      borderRadius: radii.pill
-    },
-    walletBadgeTag: {
-      fontSize: 10,
-      fontWeight: "700",
-      color: colors.accent
+      ...buttons.secondaryOutlined.label
     },
     walletDescription: {
-      fontSize: 12,
+      ...typography.caption,
+      ...typography.weightRegular,
+      ...typography.tabularNums,
       color: colors.textSecondary,
       lineHeight: 18,
-      marginBottom: 12
+      marginBottom: spacing.md
     },
     walletAddressBox: {
       backgroundColor: colors.surfaceMuted,
       borderRadius: radii.md,
-      padding: 12,
-      marginBottom: 6
+      borderWidth: 1,
+      borderColor: colors.border,
+      padding: spacing.md,
+      marginBottom: 10
     },
     walletSubLabel: {
+      ...typography.label,
       fontSize: 10,
-      fontWeight: "700",
       color: colors.textMuted,
-      marginBottom: 4,
-      textTransform: "uppercase",
-      letterSpacing: 0.4
+      marginBottom: 4
     },
     walletAddressText: {
-      fontFamily: "monospace",
-      fontSize: 12,
-      color: colors.textPrimary,
-      marginBottom: 10
+      ...typography.mono,
+      color: colors.textPrimary
     },
     walletBtnRow: {
       flexDirection: "row",
-      gap: 8
+      gap: spacing.sm
     },
     walletActionBtn: {
+      ...buttons.secondaryTonal.container,
       flex: 1,
       flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "center",
       gap: 6,
-      backgroundColor: colors.accent,
-      paddingVertical: 9,
-      paddingHorizontal: 10,
-      borderRadius: radii.sm
+      paddingHorizontal: 10
+    },
+    walletActionBtnCopied: {
+      backgroundColor: colors.successSoft,
+      borderWidth: 1,
+      borderColor: colors.success
     },
     walletActionBtnText: {
-      fontSize: 12,
-      fontWeight: "700",
-      color: colors.accentText
+      ...buttons.secondaryTonal.label,
+      fontSize: 12
+    },
+    walletActionBtnTextCopied: {
+      color: colors.success
     },
     walletSecondaryBtn: {
+      ...buttons.secondaryOutlined.container,
       flex: 1,
       flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "center",
       gap: 6,
-      backgroundColor: colors.surface,
-      paddingVertical: 9,
-      paddingHorizontal: 10,
-      borderRadius: radii.sm,
-      borderWidth: 1,
-      borderColor: colors.borderStrong
+      paddingHorizontal: 10
     },
     walletSecondaryBtnText: {
-      fontSize: 12,
-      fontWeight: "700",
-      color: colors.textPrimary
+      ...buttons.secondaryOutlined.label,
+      fontSize: 12
+    },
+    walletRevealToggleBtn: {
+      flex: 0,
+      marginTop: spacing.sm,
+      marginBottom: 14
     },
     privateKeyWarningBox: {
       backgroundColor: colors.dangerSoft,
       borderRadius: radii.md,
-      padding: 12,
+      padding: spacing.md,
       borderWidth: 1,
       borderColor: colors.danger,
-      marginTop: 8,
-      marginBottom: 12
+      marginTop: spacing.sm,
+      marginBottom: spacing.md
     },
     warningTitle: {
-      fontSize: 12,
-      fontWeight: "800",
+      ...typography.caption,
+      ...typography.weightExtraBold,
       color: colors.danger,
       marginBottom: 4
     },
     warningText: {
+      ...typography.caption,
+      ...typography.weightRegular,
       fontSize: 11,
       color: colors.danger,
       lineHeight: 16
     },
     walletKeyText: {
-      fontFamily: "monospace",
+      ...typography.mono,
       fontSize: 11,
       color: colors.textPrimary,
       backgroundColor: colors.surfaceMuted,
+      borderWidth: 1,
+      borderColor: colors.border,
       padding: 10,
       borderRadius: radii.sm,
-      marginBottom: 8
+      marginBottom: spacing.sm
     },
     walletCopyKeyBtn: {
-      backgroundColor: colors.danger,
-      paddingVertical: 9,
-      borderRadius: radii.sm,
-      alignItems: "center"
+      ...buttons.tertiaryDanger.container,
+      backgroundColor: colors.dangerSoft,
+      borderWidth: 1,
+      borderColor: colors.danger,
+      borderRadius: radii.md
     },
     walletCopyKeyBtnText: {
-      fontSize: 12,
-      fontWeight: "700",
-      color: "#FFFFFF"
+      ...buttons.tertiaryDanger.label
     },
     walletFeedbackText: {
-      fontSize: 12,
-      fontWeight: "600",
+      ...typography.caption,
+      ...typography.weightSemiBold,
       color: colors.success,
-      marginTop: 6,
+      marginTop: 8,
       marginBottom: 4
     },
     lastTxWrap: {
-      marginTop: 8
+      marginTop: 10
     },
     walletSummaryAnchor: {
-      marginBottom: 10
+      marginBottom: spacing.md
     },
     balancesRow: {
       flexDirection: "row",
-      gap: 8
+      alignItems: "stretch",
+      borderTopWidth: 1,
+      borderBottomWidth: 1,
+      borderColor: colors.border,
+      paddingVertical: spacing.md
     },
-    balanceBox: {
-      flex: 1,
-      backgroundColor: colors.surfaceMuted,
-      borderRadius: radii.md,
-      padding: 11
+    balanceCell: {
+      flex: 1
+    },
+    balanceVerticalDivider: {
+      width: 1,
+      backgroundColor: colors.border,
+      marginHorizontal: spacing.md,
+      marginVertical: 2
     },
     balanceLabel: {
+      ...typography.label,
       fontSize: 10,
-      fontWeight: "600",
       color: colors.textMuted,
-      textTransform: "uppercase",
-      marginBottom: 3
+      marginBottom: 4
     },
     balanceValue: {
+      ...typography.h3,
+      ...typography.weightExtraBold,
       ...typography.tabularNums,
-      fontSize: 15,
-      fontWeight: "800",
       color: colors.textPrimary
     },
     mismatchBanner: {
       backgroundColor: colors.dangerSoft,
       borderRadius: radii.md,
-      padding: 12,
+      padding: spacing.md,
       borderWidth: 1,
       borderColor: colors.danger,
       marginBottom: 10
     },
     mismatchTitle: {
-      fontSize: 12,
-      fontWeight: "800",
+      ...typography.caption,
+      ...typography.weightExtraBold,
       color: colors.danger,
       marginBottom: 4
     },
     mismatchBody: {
+      ...typography.caption,
+      ...typography.weightRegular,
       fontSize: 11,
       color: colors.textPrimary,
       lineHeight: 16,
-      marginBottom: 8
+      marginBottom: spacing.sm
     },
     mismatchBtn: {
-      backgroundColor: colors.danger,
-      borderRadius: radii.sm,
-      paddingVertical: 9,
-      paddingHorizontal: 12,
-      alignItems: "center"
+      ...buttons.secondaryOutlined.container,
+      borderColor: colors.danger,
+      backgroundColor: colors.surface
     },
     mismatchBtnText: {
-      fontSize: 12,
-      fontWeight: "700",
-      color: "#FFFFFF"
+      ...buttons.secondaryOutlined.label,
+      color: colors.danger
     },
     lowGasBanner: {
       backgroundColor: colors.warningSoft,
@@ -3205,78 +3306,67 @@ function createStyles(theme: ThemeTokens) {
       marginBottom: 2
     },
     lowGasTitle: {
-      fontSize: 12,
-      fontWeight: "700",
+      ...typography.caption,
+      ...typography.weightBold,
       color: colors.warning
     },
     lowGasBody: {
+      ...typography.caption,
+      ...typography.weightRegular,
       fontSize: 11,
       color: colors.textSecondary,
       lineHeight: 16
     },
     walletKeyMaskedText: {
-      fontFamily: "monospace",
-      fontSize: 12,
+      ...typography.mono,
       color: colors.textMuted,
       backgroundColor: colors.surfaceMuted,
+      borderWidth: 1,
+      borderColor: colors.border,
       padding: 10,
       borderRadius: radii.sm,
       marginBottom: 4
     },
     walletImportInput: {
+      ...typography.mono,
       backgroundColor: colors.surfaceMuted,
       borderRadius: radii.md,
       borderWidth: 1,
       borderColor: colors.border,
       color: colors.textPrimary,
-      fontFamily: "monospace",
-      fontSize: 12,
-      paddingHorizontal: 12,
+      minHeight: 46,
+      paddingHorizontal: 14,
       paddingVertical: 10,
       marginBottom: 6
     },
     walletImportErrorText: {
-      fontSize: 12,
-      fontWeight: "600",
+      ...typography.caption,
+      ...typography.weightSemiBold,
       color: colors.danger,
       marginBottom: 6
     },
     explorerLinkBtn: {
-      marginTop: 8,
-      paddingVertical: 8,
-      alignItems: "center"
+      ...buttons.tertiary.container,
+      marginTop: spacing.xs
     },
     explorerLinkText: {
-      fontSize: 12,
-      fontWeight: "700",
-      color: colors.accent,
+      ...buttons.tertiary.label,
       textDecorationLine: "underline"
     },
     governanceBtn: {
+      ...buttons.secondaryTonal.container,
       flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "center",
-      gap: 8,
-      backgroundColor: colors.accentSoft,
-      borderRadius: radii.md,
-      paddingVertical: 11,
-      paddingHorizontal: 14
+      gap: spacing.sm
     },
     governanceBtnText: {
-      fontSize: 13,
-      fontWeight: "700",
-      color: colors.accent
+      ...buttons.secondaryTonal.label
     },
     quickGuideBtn: {
+      ...buttons.secondaryOutlined.container,
       flexDirection: "row",
-      alignItems: "center",
       justifyContent: "space-between",
-      backgroundColor: colors.surfaceMuted,
       borderWidth: 1,
-      borderColor: colors.border,
-      borderRadius: radii.md,
-      paddingVertical: 10,
-      paddingHorizontal: 13
+      borderColor: colors.border
     },
     quickGuideBtnSpaced: {
       marginBottom: 10
@@ -3284,27 +3374,22 @@ function createStyles(theme: ThemeTokens) {
     quickGuideLeft: {
       flexDirection: "row",
       alignItems: "center",
-      gap: 8
+      gap: spacing.sm
     },
     quickGuideBtnText: {
-      fontSize: 13,
-      fontWeight: "600",
-      color: colors.textPrimary
+      ...buttons.secondaryOutlined.label
     },
     signOutBtn: {
+      ...buttons.tertiaryDanger.container,
       flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "center",
-      gap: 8,
+      gap: spacing.sm,
       backgroundColor: colors.dangerSoft,
       borderRadius: radii.md,
-      paddingVertical: 11,
       paddingHorizontal: 14
     },
     signOutBtnText: {
-      fontSize: 13,
-      fontWeight: "700",
-      color: colors.danger
+      ...buttons.tertiaryDanger.label,
+      fontSize: 13
     }
   });
 }

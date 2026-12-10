@@ -109,6 +109,7 @@ export const StreakFlameHeader: React.FC<StreakFlameHeaderProps> = ({
                 mode === "light" ? "Switch to Dark Mode" : "Switch to Light Mode"
               }
               testID="theme-toggle-btn"
+              hitSlop={THEME_TOGGLE_HIT_SLOP}
               style={({ pressed }) => [
                 styles.themeToggleBtn,
                 pressed ? styles.pressedOpacity : null
@@ -127,6 +128,7 @@ export const StreakFlameHeader: React.FC<StreakFlameHeaderProps> = ({
             accessibilityRole="button"
             accessibilityLabel="Copy Wallet Address"
             testID="header-wallet-copy-pill"
+            hitSlop={WALLET_PILL_HIT_SLOP}
             style={({ pressed }) => [
               styles.walletCopyPill,
               isAddressCopied ? styles.walletCopyPillCopied : null,
@@ -173,6 +175,7 @@ export const StreakFlameHeader: React.FC<StreakFlameHeaderProps> = ({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Open Reward Perks Drawer"
+            hitSlop={DHT_CAPSULE_HIT_SLOP}
             style={({ pressed }) => [
               styles.dhtCapsule,
               pressed ? styles.pressedOpacity : null
@@ -203,6 +206,7 @@ export const StreakFlameHeader: React.FC<StreakFlameHeaderProps> = ({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Dismiss Fatigue Guard Notice"
+            hitSlop={FATIGUE_DISMISS_HIT_SLOP}
             style={({ pressed }) => [
               styles.fatigueDismissBtn,
               pressed ? styles.pressedOpacity : null
@@ -219,8 +223,13 @@ export const StreakFlameHeader: React.FC<StreakFlameHeaderProps> = ({
   );
 };
 
+const THEME_TOGGLE_HIT_SLOP = { top: 6, bottom: 6, left: 6, right: 6 } as const;
+const WALLET_PILL_HIT_SLOP = { top: 8, bottom: 8, left: 4, right: 4 } as const;
+const DHT_CAPSULE_HIT_SLOP = { top: 9, bottom: 9, left: 4, right: 6 } as const;
+const FATIGUE_DISMISS_HIT_SLOP = { top: 10, bottom: 10, left: 10, right: 10 } as const;
+
 function createStyles(theme: ThemeTokens) {
-  const { colors, radii, typography } = theme;
+  const { colors, radii, spacing, typography } = theme;
   return StyleSheet.create({
     headerWrapper: {
       backgroundColor: colors.surface,
@@ -231,21 +240,21 @@ function createStyles(theme: ThemeTokens) {
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "space-between",
-      paddingHorizontal: 12,
+      paddingHorizontal: spacing.lg,
       paddingTop: 10,
       paddingBottom: 6,
-      gap: 8
+      gap: spacing.sm
     },
     brandGroup: {
       flexDirection: "row",
       alignItems: "center",
-      gap: 6,
+      gap: 7,
       flexShrink: 1,
       minWidth: 0
     },
     brandTitle: {
-      fontSize: 15,
-      fontWeight: "800",
+      ...typography.h3,
+      ...typography.weightExtraBold,
       color: colors.textPrimary,
       letterSpacing: -0.3,
       flexShrink: 1
@@ -254,54 +263,64 @@ function createStyles(theme: ThemeTokens) {
       flexDirection: "row",
       alignItems: "center",
       flexWrap: "wrap",
-      paddingHorizontal: 12,
-      paddingBottom: 8,
-      gap: 6
+      paddingHorizontal: spacing.lg,
+      paddingBottom: 10,
+      gap: spacing.sm
     },
     metricsPillsGroup: {
       flexDirection: "row",
       alignItems: "center",
-      gap: 6
+      gap: spacing.sm
     },
     streakChip: {
       flexDirection: "row",
       alignItems: "center",
       backgroundColor: colors.streakSoft,
-      paddingHorizontal: 8,
+      borderWidth: 1,
+      borderColor: colors.streak,
+      paddingHorizontal: 9,
       paddingVertical: 4,
+      minHeight: 26,
       borderRadius: radii.pill,
-      gap: 3
+      gap: 4
     },
     streakChipText: {
+      ...typography.caption,
+      ...typography.weightBold,
       ...typography.tabularNums,
       fontSize: 11,
-      fontWeight: "700",
+      lineHeight: 14,
       color: colors.streak
     },
     dhtCapsule: {
       flexDirection: "row",
       alignItems: "center",
       backgroundColor: colors.accentSoft,
+      borderWidth: 1,
+      borderColor: colors.accent,
       paddingVertical: 4,
-      paddingHorizontal: 8,
+      paddingHorizontal: 9,
+      minHeight: 26,
       borderRadius: radii.pill,
-      gap: 2
+      gap: 3
     },
     dhtBalance: {
+      ...typography.caption,
+      ...typography.weightBold,
       ...typography.tabularNums,
       fontSize: 11,
-      fontWeight: "700",
+      lineHeight: 14,
       color: colors.accent
     },
     rightGroup: {
       flexDirection: "row",
       alignItems: "center",
-      gap: 6,
+      gap: spacing.sm,
       flexShrink: 0
     },
     themeToggleBtn: {
-      width: 30,
-      height: 30,
+      width: 32,
+      height: 32,
       borderRadius: radii.pill,
       backgroundColor: colors.surfaceMuted,
       borderWidth: 1,
@@ -312,10 +331,11 @@ function createStyles(theme: ThemeTokens) {
     walletCopyPill: {
       flexDirection: "row",
       alignItems: "center",
-      gap: 4,
+      gap: 5,
       backgroundColor: colors.surfaceMuted,
-      paddingHorizontal: 8,
+      paddingHorizontal: 9,
       paddingVertical: 5,
+      minHeight: 30,
       borderRadius: radii.pill,
       borderWidth: 1,
       borderColor: colors.border
@@ -325,21 +345,23 @@ function createStyles(theme: ThemeTokens) {
       backgroundColor: colors.successSoft
     },
     walletCopyAddressText: {
-      fontSize: 10,
-      fontFamily: "monospace",
-      fontWeight: "700",
+      ...typography.monoMedium,
+      fontSize: 11,
+      lineHeight: 14,
       color: colors.textPrimary
     },
     walletCopyBadgeText: {
+      ...typography.caption,
+      ...typography.weightBold,
       fontSize: 10,
-      fontWeight: "700",
+      lineHeight: 14,
       color: colors.textMuted
     },
     walletCopyBadgeCopiedText: {
       color: colors.success
     },
     pressedOpacity: {
-      opacity: 0.72
+      opacity: 0.78
     },
     fatigueBanner: {
       flexDirection: "row",
@@ -348,9 +370,9 @@ function createStyles(theme: ThemeTokens) {
       backgroundColor: colors.warningSoft,
       borderTopWidth: 1,
       borderTopColor: colors.border,
-      paddingHorizontal: 14,
+      paddingHorizontal: spacing.lg,
       paddingVertical: 6,
-      gap: 8
+      gap: spacing.sm
     },
     fatigueBannerLeft: {
       flexDirection: "row",
@@ -359,13 +381,18 @@ function createStyles(theme: ThemeTokens) {
       flex: 1
     },
     fatigueBannerText: {
+      ...typography.caption,
+      ...typography.weightSemiBold,
       fontSize: 11,
-      fontWeight: "600",
+      lineHeight: 15,
       color: colors.warning,
       flex: 1
     },
     fatigueDismissBtn: {
-      padding: 4
+      width: 24,
+      height: 24,
+      alignItems: "center",
+      justifyContent: "center"
     }
   });
 }

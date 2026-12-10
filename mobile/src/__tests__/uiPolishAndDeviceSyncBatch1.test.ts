@@ -4,6 +4,8 @@ import {
   DEFAULT_BASELINE_BIOMETRICS
 } from "@dehealth/shared";
 import { Wallet } from "ethers";
+import * as fs from "node:fs";
+import * as path from "node:path";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -237,6 +239,7 @@ import {
   resolveBottomSafeAreaInset,
   resolveTopSafeAreaInset
 } from "../../App";
+import { createSpotlightTargetRegistry } from "../components/AppWalkthroughModal";
 import { StreakFlameHeader } from "../components/StreakFlameHeader";
 import { AnonymizedFeedScreen } from "../screens/AnonymizedFeedScreen";
 import { DashboardScreen } from "../screens/DashboardScreen";
@@ -252,6 +255,7 @@ import {
   shiftCalendarMonth,
   shiftCalendarWeek
 } from "../services/cadenceCalendar";
+import { setClipboardAdapterForTesting } from "../services/clipboardService";
 import { DailyTargetAssessment } from "../services/profileEngine";
 import {
   PedometerAdapter,
@@ -267,6 +271,7 @@ import {
   setAdaptiveStorage
 } from "../storage/adaptiveStorage";
 import { KeyValueStorageBackend } from "../storage/encryptedStorageAdapter";
+import { getThemeForMode } from "../theme";
 
 function resetHarness(): void {
   for (const eff of harness.effects) {
@@ -1549,6 +1554,321 @@ describe("UI/UX Polish & Device Sync Batch 1 Regressions", () => {
       );
       expect(markup).toContain("DeHealth");
       expect(markup).toContain("120.0 DHT");
+    });
+  });
+
+  describe("6. Pass 4 Visual, Typography & Button Hierarchy Polish (Dashboard & Header)", () => {
+    function flattenStyle(
+      styleProp: unknown,
+      pressed: boolean = false
+    ): Record<string, unknown> {
+      const resolved =
+        typeof styleProp === "function"
+          ? (styleProp as (state: { pressed: boolean }) => unknown)({ pressed })
+          : styleProp;
+      const out: Record<string, unknown> = {};
+      const merge = (entry: unknown): void => {
+        if (!entry || typeof entry !== "object") {
+          return;
+        }
+        if (Array.isArray(entry)) {
+          for (const item of entry) {
+            merge(item);
+          }
+          return;
+        }
+        Object.assign(out, entry as Record<string, unknown>);
+      };
+      merge(resolved);
+      return out;
+    }
+
+    function effectiveTouchHeight(props: Record<string, unknown>): number {
+      const style = flattenStyle(props.style, false);
+      const baseHeight =
+        typeof style.minHeight === "number"
+          ? style.minHeight
+          : typeof style.height === "number"
+            ? style.height
+            : 0;
+      const slop = props.hitSlop as
+        | { readonly top?: number; readonly bottom?: number }
+        | undefined;
+      return baseHeight + (slop?.top ?? 0) + (slop?.bottom ?? 0);
+    }
+
+    it("enforces zero hardcoded hex strings, zero ad-hoc fontWeight/fontFamily literals, and strict hygiene in DashboardScreen and StreakFlameHeader", () => {
+      const srcRoot = path.resolve(__dirname, "..");
+      const files = [
+        path.join(srcRoot, "screens", "DashboardScreen.tsx"),
+        path.join(srcRoot, "components", "StreakFlameHeader.tsx")
+      ];
+
+      for (const filePath of files) {
+        const source = fs.readFileSync(filePath, "utf8");
+        expect(source.match(/#[0-9A-Fa-f]{3,8}\b/g)).toBeNull();
+        expect(source.match(/\bfontWeight\s*:/g)).toBeNull();
+        expect(source.match(/\bfontFamily\s*:/g)).toBeNull();
+        expect(source.match(/@ts-ignore|@ts-nocheck|eslint-disable|console\./g)).toBeNull();
+      }
+    });
+
+    it("applies opacity 0.78 pressed feedback, >= 44px effective touch targets, and Spotlight anchors on StreakFlameHeader", () => {
+      const registry = createSpotlightTargetRegistry();
+      const registeredTargets: string[] = [];
+      const trackingRegistry = {
+        ...registry,
+        registerTarget: (targetId: Parameters<typeof registry.registerTarget>[0]) => {
+          registeredTargets.push(targetId);
+          return registry.registerTarget(targetId);
+        }
+      };
+
+      const tree = renderWithHarness(StreakFlameHeader, {
+        userAddress: TEST_ADDRESS,
+        streakCount: 5,
+        tokenBalanceDht: "50.0",
+        isFatigueScaled: true,
+        onOpenPerksDrawer: vi.fn(),
+        spotlightRegistry: trackingRegistry
+      });
+
+      expect(registeredTargets).toEqual(
+        expect.arrayContaining(["theme-toggle", "header-metrics"])
+      );
+      expect(findElement(tree, (p) => p.testID === "header-primary-row")).not.toBeNull();
+      expect(findElement(tree, (p) => p.testID === "header-brand-mark")).not.toBeNull();
+      expect(findElement(tree, (p) => p.testID === "header-metrics-row")).not.toBeNull();
+
+      const headerControls = [
+        findElement(tree, (p) => p.testID === "theme-toggle-btn"),
+        findElement(tree, (p) => p.testID === "header-wallet-copy-pill"),
+        findElement(tree, (p) => p.accessibilityLabel === "Open Reward Perks Drawer"),
+        findElement(tree, (p) => p.accessibilityLabel === "Dismiss Fatigue Guard Notice")
+      ];
+
+      for (const control of headerControls) {
+        expect(control).not.toBeNull();
+        expect(effectiveTouchHeight(control!)).toBeGreaterThanOrEqual(44);
+        const pressedStyle = flattenStyle(control!.style, true);
+        expect(pressedStyle.opacity).toBe(0.78);
+      }
+
+      // Wallet copy pill uses monospace typography on shortened address
+      const walletPill = headerControls[1]!;
+      const addressText = findElement(
+        walletPill.children as React.ReactNode,
+        (p) => extractText(p.children as React.ReactNode).includes("0x1234")
+      );
+      expect(addressText).not.toBeNull();
+      expect(flattenStyle(addressText!.style).fontFamily).toBe("monospace");
+
+      // Streak & $DHT readouts apply tabular-nums
+      const metricsRow = findElement(tree, (p) => p.testID === "header-metrics-row")!;
+      const streakText = findElement(
+        metricsRow.children as React.ReactNode,
+        (p) =>
+          extractText(p.children as React.ReactNode) === "5d" &&
+          typeof flattenStyle(p.style).color === "string"
+      );
+      const dhtText = findElement(
+        metricsRow.children as React.ReactNode,
+        (p) =>
+          extractText(p.children as React.ReactNode) === "50.0 DHT" &&
+          typeof flattenStyle(p.style).color === "string"
+      );
+      expect(streakText).not.toBeNull();
+      expect(dhtText).not.toBeNull();
+      expect(flattenStyle(streakText!.style).fontVariant).toEqual(["tabular-nums"]);
+      expect(flattenStyle(dhtText!.style).fontVariant).toEqual(["tabular-nums"]);
+    });
+
+    it("enforces strict 3-tier button hierarchy, flattened wallet stat strip, emerald copy confirmation, and preserved testIDs/anchors on DashboardScreen", async () => {
+      const lightTheme = getThemeForMode("light", false);
+      const nowMs = Date.UTC(2026, 10, 29, 12, 0, 0);
+      const cycle = generate14DayPlan(DEFAULT_BASELINE_BIOMETRICS, nowMs - 2 * MS_PER_DAY);
+      const registry = createSpotlightTargetRegistry();
+      const registeredTargets: string[] = [];
+      const trackingRegistry = {
+        ...registry,
+        registerTarget: (targetId: Parameters<typeof registry.registerTarget>[0]) => {
+          registeredTargets.push(targetId);
+          return registry.registerTarget(targetId);
+        }
+      };
+
+      const setStringAsync = vi.fn().mockResolvedValue(true);
+      setClipboardAdapterForTesting({ setStringAsync });
+      try {
+        const props = {
+          streakCount: 3,
+          tokenBalanceDht: "30.0",
+          lastProofHash: ("0x" + "ab".repeat(32)) as `0x${string}`,
+          targetAssessment: BASE_ASSESSMENT,
+          activeCycle: cycle,
+          currentTimestampMs: nowMs,
+          userAddress: TEST_ADDRESS,
+          nativeEthBalance: "0.0125",
+          onOpenPerksDrawer: vi.fn(),
+          onOpenWalkthrough: vi.fn(),
+          onRefresh: vi.fn(),
+          onSignOut: vi.fn(),
+          spotlightRegistry: trackingRegistry
+        };
+
+        let tree = renderWithHarness(DashboardScreen, props);
+
+        // Spotlight anchors & key testIDs preserved
+        expect(registeredTargets).toEqual(
+          expect.arrayContaining([
+            "dashboard-hero-stats",
+            "dashboard-weight-log",
+            "dashboard-cadence-calendar",
+            "dashboard-wallet-card"
+          ])
+        );
+        for (const id of [
+          "dashboard-refresh-control",
+          "cadence-header-row-1",
+          "cadence-view-toggle",
+          "cadence-header-row-2",
+          "cadence-cycle-start-pill",
+          "cadence-days-active-badge",
+          "cadence-prev-week",
+          "cadence-week-range-label",
+          "cadence-next-week",
+          "cadence-week-grid",
+          "dashboard-mini-wallet-widget",
+          "dashboard-wallet-balances-row",
+          "dashboard-eth-balance-value",
+          "dashboard-dht-balance-value",
+          "dashboard-copy-address-button",
+          "dashboard-manage-wallet-key-button",
+          "dashboard-replay-walkthrough-btn",
+          "dashboard-signout-button"
+        ]) {
+          expect(findElement(tree, (p) => p.testID === id)).not.toBeNull();
+        }
+
+        // Tier 1: Solid Vault Teal reserved strictly for Log Weight / Biometrics
+        const logWeightBtn = findElement(
+          tree,
+          (p) => p.accessibilityLabel === "Log Weight / Biometrics"
+        )!;
+        expect(flattenStyle(logWeightBtn.style).backgroundColor).toBe(
+          lightTheme.colors.accent
+        );
+        expect(effectiveTouchHeight(logWeightBtn)).toBeGreaterThanOrEqual(48);
+        expect(flattenStyle(logWeightBtn.style, true).opacity).toBe(0.78);
+
+        // Tier 2: Copy Address demoted from solid teal to secondaryTonal, switches to emerald soft on copy
+        const copyAddrBtn = findElement(
+          tree,
+          (p) => p.testID === "dashboard-copy-address-button"
+        )!;
+        expect(flattenStyle(copyAddrBtn.style).backgroundColor).toBe(
+          lightTheme.colors.accentSoft
+        );
+        expect(effectiveTouchHeight(copyAddrBtn)).toBeGreaterThanOrEqual(44);
+        (copyAddrBtn.onPress as () => void)();
+        await flushMicrotasks();
+        tree = renderWithHarness(DashboardScreen, props);
+        const copiedBtn = findElement(
+          tree,
+          (p) => p.testID === "dashboard-copy-address-button"
+        )!;
+        expect(flattenStyle(copiedBtn.style).backgroundColor).toBe(
+          lightTheme.colors.successSoft
+        );
+        expect(flattenStyle(copiedBtn.style).borderColor).toBe(
+          lightTheme.colors.success
+        );
+        expect(extractText(copiedBtn.children as React.ReactNode)).toContain("Copied ✓");
+
+        // Tier 2: 14-Day Review (secondaryOutlined), Governance (secondaryTonal), Quick Guide (outlined row)
+        const reviewBtn = findElement(
+          tree,
+          (p) => p.accessibilityLabel === "14-Day Plan Review"
+        )!;
+        expect(flattenStyle(reviewBtn.style).backgroundColor).toBe(
+          lightTheme.colors.surface
+        );
+        expect(effectiveTouchHeight(reviewBtn)).toBeGreaterThanOrEqual(44);
+
+        const governanceBtn = findElement(
+          tree,
+          (p) => p.accessibilityLabel === "Governance & Contract Inspector"
+        )!;
+        expect(flattenStyle(governanceBtn.style).backgroundColor).toBe(
+          lightTheme.colors.accentSoft
+        );
+        expect(effectiveTouchHeight(governanceBtn)).toBeGreaterThanOrEqual(44);
+
+        const quickGuideBtn = findElement(
+          tree,
+          (p) => p.testID === "dashboard-replay-walkthrough-btn"
+        )!;
+        expect(flattenStyle(quickGuideBtn.style).backgroundColor).toBe(
+          lightTheme.colors.surface
+        );
+        expect(flattenStyle(quickGuideBtn.style).borderColor).toBe(
+          lightTheme.colors.border
+        );
+        expect(effectiveTouchHeight(quickGuideBtn)).toBeGreaterThanOrEqual(44);
+
+        // Tier 3: Reward Perks Vault trigger (transparent tertiary), cadence nav (>= 44px), Sign Out (soft danger)
+        const perksBtn = findElement(
+          tree,
+          (p) => p.accessibilityLabel === "Open Reward Perks Drawer"
+        )!;
+        expect(flattenStyle(perksBtn.style).backgroundColor).toBe("transparent");
+        expect(extractText(perksBtn.children as React.ReactNode)).toContain("Open →");
+        expect(effectiveTouchHeight(perksBtn)).toBeGreaterThanOrEqual(44);
+        expect(flattenStyle(perksBtn.style, true).opacity).toBe(0.78);
+
+        for (const navId of [
+          "cadence-view-toggle",
+          "cadence-prev-week",
+          "cadence-next-week"
+        ]) {
+          const navBtn = findElement(tree, (p) => p.testID === navId)!;
+          expect(effectiveTouchHeight(navBtn)).toBeGreaterThanOrEqual(44);
+          expect(flattenStyle(navBtn.style, true).opacity).toBe(0.78);
+        }
+
+        const signOutBtn = findElement(
+          tree,
+          (p) => p.testID === "dashboard-signout-button"
+        )!;
+        expect(flattenStyle(signOutBtn.style).backgroundColor).toBe(
+          lightTheme.colors.dangerSoft
+        );
+        expect(effectiveTouchHeight(signOutBtn)).toBeGreaterThanOrEqual(44);
+        expect(flattenStyle(signOutBtn.style, true).opacity).toBe(0.78);
+
+        // Flattened wallet balances strip uses hairline borders (no nested surfaceMuted box)
+        const balancesRow = findElement(
+          tree,
+          (p) => p.testID === "dashboard-wallet-balances-row"
+        )!;
+        expect(flattenStyle(balancesRow.style).borderTopWidth).toBe(1);
+        expect(flattenStyle(balancesRow.style).borderBottomWidth).toBe(1);
+        const balanceChildren = React.Children.toArray(
+          balancesRow.children as React.ReactNode
+        );
+        for (const child of balanceChildren) {
+          if (React.isValidElement(child)) {
+            const cellStyle = flattenStyle(
+              (child.props as Record<string, unknown>).style
+            );
+            expect(cellStyle.backgroundColor).not.toBe(
+              lightTheme.colors.surfaceMuted
+            );
+          }
+        }
+      } finally {
+        setClipboardAdapterForTesting(null);
+      }
     });
   });
 });
